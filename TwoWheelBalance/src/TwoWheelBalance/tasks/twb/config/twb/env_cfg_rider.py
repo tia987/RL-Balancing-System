@@ -130,3 +130,9 @@ class TwbRiderEnvCfg(TwbEnvCfg):
         # posture reward: weight above the axle instead of "chair upright"
         self.rewards.flat_orientation_l2 = None
         self.rewards.balance_pose_l2 = RewTerm(func=mdp.balance_pose_l2, weight=-0.5)
+        
+        # Remove track linear velocity and substitute with rider's intention
+        self.rewards.track_lin_vel_xy_exp = None
+        self.rewards.track_rider_intent = RewTerm(
+            func=mdp.track_rider_intent_exp, weight=1.5, params={"std": 0.5, "safe_limit": False}
+        )

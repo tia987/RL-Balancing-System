@@ -273,30 +273,29 @@ class RewardsCfg:
     )
     
     # Negative rewards - penalties
-    #
-    # Balance
-    # Keep base upright
+    # Balance - Keep base upright
     flat_orientation_l2 = RewTerm(
         func=mdp.flat_orientation_l2,
         weight=-0.5,
     )
-    # Lower wheel velocity
-    # wheel_vel = RewTerm(
-    #     func=mdp.joint_vel_l1,
-    #     weight=-0.005,
-    #     params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_wheel_joint"])},
-    # )
-    # Lower angular velocity
+
+    # Balance - Lower angular velocity
     ang_vel_xy_l2 = RewTerm(
         func=mdp.ang_vel_xy_l2,
         weight=-0.05,
         params={"asset_cfg": SceneEntityCfg("robot")},
     )
+
+    # Balance - Lower wheel velocity
+    # wheel_vel = RewTerm(
+    #     func=mdp.joint_vel_l1,
+    #     weight=-0.005,
+    #     params={"asset_cfg": SceneEntityCfg("robot", joint_names=[".*_wheel_joint"])},
+    # )
     
-    # Efficiency
-    # Force less actions
+    # Efficiency - Force less actions
     action_rate_l2 = RewTerm(func=mdp.action_rate_l2, weight=-0.01)
-    # Reduce joint accleration @BRIEF: Not sure about adding it in this case
+    # Efficiency - Reduce joint accleration @BRIEF: Not sure about adding it in this case
     # dof_acc_l2 = RewTerm(func=mdp.joint_acc_l2, weight=-2.5e-7)
     
     # Failure penalty

@@ -147,11 +147,11 @@ class CommandsCfg:
         heading_control_stiffness=0.5,
         debug_vis=False,
         ranges=mdp.UniformVelocityCommandCfg.Ranges(
-            lin_vel_x=(-1.0, 1.0), lin_vel_y=(0.0, 0.0), ang_vel_z=(-1.0, 1.0), heading=(-math.pi, math.pi)
+            lin_vel_x=(-1.0, 2.5), lin_vel_y=(0.0, 0.0), ang_vel_z=(-1.0, 1.0), heading=(-math.pi, math.pi)
         ),
         # Threshold for success_rate
-        vel_xy_success_threshold=0.2,
-        vel_yaw_success_threshold=0.3,
+        # vel_xy_success_threshold=0.2,
+        # vel_yaw_success_threshold=0.3,
     )
 
 @configclass
@@ -160,9 +160,9 @@ class ActionsCfg:
     
     # @brief: Torque
     # @CHANGE: Reduced scale from 100 to 10
-    # joint_effort = mdp.JointEffortActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
+    joint_effort = mdp.JointEffortActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
     # @brief: Angular velocity instead of torque
-    joint_vel = mdp.JointVelocityActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
+    # joint_vel = mdp.JointVelocityActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
 
 
 @configclass

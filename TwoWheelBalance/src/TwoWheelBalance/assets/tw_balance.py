@@ -56,7 +56,7 @@ BALANCE_BOT_CFG = ArticulationCfg(
             effort_limit_sim=144.0, # 6 N·m motor × 24 gear ratio (use ~125 to include gearbox losses)
             velocity_limit_sim=18.5, # 20 km/h / 0.3 m
             stiffness=0.0,
-            damping=0.0,
+            damping=80.0,
         ),
     },
 )

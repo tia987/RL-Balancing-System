@@ -160,9 +160,9 @@ class ActionsCfg:
     
     # @brief: Torque
     # @CHANGE: Reduced scale from 100 to 10
-    joint_effort = mdp.JointEffortActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
+    # joint_effort = mdp.JointEffortActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
     # @brief: Angular velocity instead of torque
-    # joint_vel = mdp.JointVelocityActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
+    joint_vel = mdp.JointVelocityActionCfg(asset_name="robot", joint_names=[".*_wheel_joint"], scale=10.0)
 
 
 @configclass

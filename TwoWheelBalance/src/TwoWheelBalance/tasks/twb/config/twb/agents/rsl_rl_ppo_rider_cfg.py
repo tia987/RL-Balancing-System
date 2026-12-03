@@ -21,7 +21,7 @@ class PPORunnerRiderCfg(PPORunnerCfg):
         hidden_dims=[128, 128, 128],
         activation="elu",
         obs_normalization=True,
-        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=2.0),
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.5), # @brief: was 2 prior to change for joint vel compatibility. Same in ppo_cfg
     )
     critic = RslRlMLPModelCfg(
         hidden_dims=[128, 128, 128],

@@ -24,17 +24,19 @@ source env.sh
 TASK="Twowheelbalance-Twb-Rider"
 
 # Train
-make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024
+# make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024
+#
+# # Generate arrow videos
+# for mass in 40 80 120; do
+#     make video_arrow TASK="$TASK" RIDER_MASS="$mass"
+# done
+#
+# # Generate terrain videos
+# for terrain in flat random_rough slope; do
+#     make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain"
+# done
+#
+# # Evaluate
+# make eval TASK="$TASK"
 
-# Generate arrow videos
-for mass in 40 80 120; do
-    make video_arrow TASK="$TASK" RIDER_MASS="$mass"
-done
-
-# Generate terrain videos
-for terrain in flat random_rough slope; do
-    make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain"
-done
-
-# Evaluate
-make eval TASK="$TASK"
+make play_video TASK=Twowheelbalance-Twb-PID RIDER_MASS=80

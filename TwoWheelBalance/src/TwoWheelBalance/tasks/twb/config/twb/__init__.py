@@ -38,7 +38,9 @@ gym.register(
     },
 )
 
-# PID baseline
+# PID baseline: same chair + rider body as Twb-Rider, wheels driven by a PID that is given the velocity command
+# (the rider's intention) directly. The runner config is only needed so that `isaaclab play` can load a
+# (dummy) checkpoint; the PID ignores the network's output.
 gym.register(
     id="Twowheelbalance-Twb-PID",
     entry_point="TwoWheelBalance.tasks.twb.twb_env:TwbEnv",
@@ -46,7 +48,8 @@ gym.register(
     kwargs={
         "env_cfg_entry_point": f"{__name__}.env_cfg_pid:TwbPidEnvCfg",
         "default_agent": "rsl_rl",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:PPORunnerCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_rider_cfg:PPORunnerRiderCfg",
     },
 )
+
 

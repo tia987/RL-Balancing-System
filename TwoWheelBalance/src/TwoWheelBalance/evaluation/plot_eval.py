@@ -1,8 +1,10 @@
+
 """Plots and a pass/fail summary from the CSV that `make eval` writes (eval_<date>.csv, one row per robot).
 
     python TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py <eval.csv> [<eval2.csv> ...]
     python TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py --latest logs/rsl_rl/twb
     python .../plot_eval.py run1/eval_a.csv pid/eval_b.csv --labels RL PID     (compare: same axes, one colour each)
+    python .../plot_eval.py logs/rsl_rl/twb/<rl run> logs/rsl_rl/twb/<pid run>  (a folder = its newest eval_*.csv)
 
 Writes next to the (first) CSV:
     <name>.png   six panels against rider mass: reached speed, speed error, pitch oscillation, torque,
@@ -157,7 +159,7 @@ def summary(runs: list[tuple[str, dict]], max_err: float) -> str:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("csv", nargs="*", help="eval_*.csv files (several = comparison)")
+    p.add_argument("csv", nargs="*", help="eval_*.csv files or run folders (folder = its newest eval_*.csv); several = comparison")
     p.add_argument("--latest", metavar="DIR",
                    help="use the newest eval_*.csv below DIR (e.g. logs/rsl_rl) or in the current folder")
     p.add_argument("--labels", nargs="*", help="one label per CSV (default: the run folder name)")
@@ -165,7 +167,15 @@ def main():
     p.add_argument("--trained-from", type=float, default=None,
                    help="lightest rider mass seen in training [kg]; lighter riders are shaded (rider task: 40)")
     a = p.parse_args()
-    files = list(a.csv)
+    files = []
+    for f in a.csv:
+        if os.path.isdir(f):        # a run folder: take its newest eval CSV
+            found = [c for c in glob.glob(os.path.join(f, "**", "eval_*.csv"), recursive=True) if "_compare" not in c]
+            if not found:
+                sys.exit(f"no eval_*.csv in {f} (run make eval with CHECKPOINT=... from that folder first)")
+            files.append(max(found, key=os.path.getmtime))
+        else:
+            files.append(f)
     if a.latest:
         found = glob.glob(os.path.join(a.latest, "**", "eval_*.csv"), recursive=True) + glob.glob("eval_*.csv")
         found = sorted((f for f in found if "_compare" not in f), key=os.path.getmtime)

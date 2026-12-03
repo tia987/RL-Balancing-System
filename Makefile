@@ -1,4 +1,4 @@
-.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_plot
+.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot
 
 # VENV_ACTIVATE = .env_isaaclab/bin/activate
 TASK ?= Twowheelbalance-Twb-Twb
@@ -19,6 +19,42 @@ TRAINED_KG ?=
 CSV ?=
 LABELS ?=
 PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
+# make eval scenarios (EVAL_SCENARIO=...): each writes eval_<scenario>_<date>.csv + plots into the run folder
+#   cruise        straight at CMD_VX on flat ground (the old make eval)
+#   rough         straight at CMD_VX on random rough ground, difficulty DIFF (1.0 = up to 3 cm bumps)
+#   slope         straight at CMD_VX across pyramid slopes, difficulty DIFF (1.0 = 20 %)
+#   turn          CMD_VX forward + EVAL_WZ rad/s turning, flat ground
+#   rider_moving  like cruise, but the rider's upper body drifts and makes sudden posture changes that are NOT
+#                 commands (rider tasks only: Twb-Rider, Twb-PID)
+#   fast          straight at FAST_VX on flat ground, close to what the motors can do
+# EVAL_WARMUP = seconds after a reset / command change that are not measured (0 = measure everything)
+EVAL_SCENARIO ?= cruise
+EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast
+EVAL_WARMUP ?= 0
+EVAL_WZ ?= 0.5
+FAST_VX ?= 1.3
+EV_VX = $(CMD_VX)
+EV_WZ = 0.0
+EV_TERRAIN = flat
+EV_DIFF = 0.0
+EV_EXTRA =
+ifeq ($(EVAL_SCENARIO),rough)
+EV_TERRAIN = random_rough
+EV_DIFF = $(DIFF)
+endif
+ifeq ($(EVAL_SCENARIO),slope)
+EV_TERRAIN = slope
+EV_DIFF = $(DIFF)
+endif
+ifeq ($(EVAL_SCENARIO),turn)
+EV_WZ = $(EVAL_WZ)
+endif
+ifeq ($(EVAL_SCENARIO),rider_moving)
+EV_EXTRA = env.events.rider_body.params.sway=0.03 env.events.rider_body.params.pulse_rate=0.1 env.events.rider_body.params.pulse_amp=0.1
+endif
+ifeq ($(EVAL_SCENARIO),fast)
+EV_VX = $(FAST_VX)
+endif
 ALL_TERRAINS = flat random_rough slope 
 TERRAIN_OPTS = env.curriculum.terrain_levels=null \
 	'env.scene.terrain.terrain_generator.difficulty_range=[$(DIFF),$(DIFF)]' \
@@ -62,17 +98,20 @@ video_terrain: ## Make video for specific terrains
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots on flat ground: table + CSV (speed, pitch, torque, falls vs rider mass and CoM offset). Add CHECKPOINT=logs/rsl_rl/twb/<run>/model_XXXX.pt
-	HEADLESS=1 ENABLE_CAMERAS=1 TWB_EVAL=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 256 physics=isaacsim_physx --video --video_length 1200 \
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast): CSV + plots. Add CHECKPOINT=...
+	HEADLESS=1 ENABLE_CAMERAS=1 TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 256 physics=isaacsim_physx --video --video_length 1200 \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
-		'env.commands.base_velocity.ranges.lin_vel_x=[$(CMD_VX),$(CMD_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]' env.observations.policy.enable_corruption=False \
+		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VX),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
-		env.curriculum.terrain_levels=null 'env.scene.terrain.terrain_generator.difficulty_range=[0.0,0.0]' \
-		$(foreach t,$(filter-out flat,$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EXTRA)
-	$(PYTHON) $(PLOT_EVAL) --latest logs/rsl_rl $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
+		env.curriculum.terrain_levels=null 'env.scene.terrain.terrain_generator.difficulty_range=[$(EV_DIFF),$(EV_DIFF)]' \
+		$(foreach t,$(filter-out $(EV_TERRAIN),$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EV_EXTRA) $(EXTRA)
+	$(PYTHON) $(PLOT_EVAL) --latest logs/rsl_rl --scenario $(EVAL_SCENARIO) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
 
-eval_plot:  ## Plots + pass table from eval CSVs: newest one, or CSV="a.csv b.csv" LABELS="RL PID" to compare
-	$(PYTHON) $(PLOT_EVAL) $(if $(CSV),$(CSV),--latest logs/rsl_rl) $(if $(LABELS),--labels $(LABELS),) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
+eval_all:  ## Run make eval for every scenario in EVAL_SCENARIOS (a scenario that fails is skipped, the others still run)
+	@for s in $(EVAL_SCENARIOS); do $(MAKE) --no-print-directory eval EVAL_SCENARIO=$$s || echo "[eval_all] scenario $$s failed, continuing"; done
+
+eval_plot:  ## Plots + pass table for one scenario: newest CSV, or CSV="<run folder or csv> ..." LABELS="RL PID" to compare
+	$(PYTHON) $(PLOT_EVAL) $(if $(CSV),$(CSV),--latest logs/rsl_rl) --scenario $(EVAL_SCENARIO) $(if $(LABELS),--labels $(LABELS),) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
 
 reset_logs:  ## Clear previous training
 	rm -rf ~/RL-Balancing-System/logs/
@@ -88,3 +127,4 @@ tensorboard:	## Start forwarded tensorboard live
 
 logs: ## Save logs on pc lab
 	scp -r logs/rsl_rl/twb/ mlucca@129.132.39.222:./RL-Balancing-System/logs/
+

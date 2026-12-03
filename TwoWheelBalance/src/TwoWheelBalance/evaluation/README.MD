@@ -81,3 +81,8 @@ Options: `TRAINED_KG=40` shades the masses the rider policy never saw; `make eva
 `make` calls (`PYTHON=...` to change it; `python -m pip install matplotlib` if it is missing). Runs on a laptop too:
 copy the CSV and call the script directly.
 
+command example 
+
+```bash
+make eval_plot CSV="logs/rsl_rl/twb/week_12/5_entropy_coeff=0.1_successful+run/*.csv logs/rsl_rl/twb/week_12/6_PID/*.csv" TRAINED_KG=40
+```

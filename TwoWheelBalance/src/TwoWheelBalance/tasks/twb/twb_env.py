@@ -8,7 +8,9 @@
                   folder (eval_*.csv): per robot the rider mass, CoM offset, commanded and actual speed, pitch, torque,
                   torque sign flips per second and falls, plus a summary (speed per rider-mass group, and how much of
                   the speed error is explained by the CoM offset).
-                  Samples are only counted when the command has been constant for TWB_EVAL_WARMUP seconds (default 4).
+                  TWB_EVAL_WARMUP: seconds after a reset or a command change that are NOT counted (default 0 = every
+                  step is measured, the start from standstill included; 4 = only the steady cruising).
+                  TWB_EVAL_TAG: scenario name put into the file name (eval_<tag>_<date>.csv), set by `make eval`.
 
 Put this file in  TwoWheelBalance/src/TwoWheelBalance/tasks/twb/twb_env.py  (entry point in config/twb/__init__.py:
 entry_point="TwoWheelBalance.tasks.twb.twb_env:TwbEnv"). Training is unchanged: without the environment variables
@@ -77,7 +79,7 @@ class TwbEnv(ManagerBasedRLEnv):
             self._ev_prev_cmd = torch.zeros(n, 3, device=dev)
             self._ev_const = torch.zeros(n, device=dev)                  # seconds the command has been constant
             self._ev_steps = 0
-            self._ev_warm = float(os.environ.get("TWB_EVAL_WARMUP", "4"))
+            self._ev_warm = float(os.environ.get("TWB_EVAL_WARMUP", "0"))
             self._ev_total = int(os.environ.get("TWB_EVAL_STEPS", "1100"))
         ev = self._ev
         cmd = self.command_manager.get_command("base_velocity")
@@ -130,7 +132,8 @@ class TwbEnv(ManagerBasedRLEnv):
             print(f"[TWB eval] CoM offset not available: {e!r}")
         # --- CSV with one row per robot
         folder = getattr(self.cfg, "log_dir", None) or "."
-        path = os.path.join(folder, time.strftime("eval_%Y-%m-%d_%H-%M-%S.csv"))
+        tag = os.environ.get("TWB_EVAL_TAG", "").strip()
+        path = os.path.join(folder, time.strftime(f"eval_{tag + '_' if tag else ''}%Y-%m-%d_%H-%M-%S.csv"))
         try:
             with open(path, "w") as f:
                 f.write("robot,rider_kg,com_x_cm,com_z_cm,cmd_vx,vx,abs_err,wz_abs_err,pitch_deg,pitch_sd_deg,abs_torque,flips_per_s,falls,samples\n")

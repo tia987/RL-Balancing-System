@@ -102,6 +102,8 @@ class RiderEventCfg(EventCfg):
             "lean_max": 0.35,           # rad
             "lean_tau": (0.25, 0.6),    # s
             "sway": 0.0,                # rad of random body movement that is not a command; try 0.03 later
+            "pulse_rate": 0.0,          # sudden posture changes per second (0 = off); listed here so that
+            "pulse_amp": 0.1,           # make eval EVAL_SCENARIO=rider_moving can switch them on from the command line
         },
     )
 

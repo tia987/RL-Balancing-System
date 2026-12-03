@@ -1,4 +1,4 @@
-.PHONY: train train_verbose train_video play play_video tensorboard logs eval
+.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_plot
 
 # VENV_ACTIVATE = .env_isaaclab/bin/activate
 TASK ?= Twowheelbalance-Twb-Twb
@@ -64,6 +64,10 @@ eval:  ## Measure ALL robots on flat ground: table + CSV (speed, pitch, torque, 
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
 		env.curriculum.terrain_levels=null 'env.scene.terrain.terrain_generator.difficulty_range=[0.0,0.0]' \
 		$(foreach t,$(filter-out flat,$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EXTRA)
+	$(PYTHON) $(PLOT_EVAL) --latest logs/rsl_rl $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
+
+eval_plot:  ## Plots + pass table from eval CSVs: newest one, or CSV="a.csv b.csv" LABELS="RL PID" to compare
+	$(PYTHON) $(PLOT_EVAL) $(if $(CSV),$(CSV),--latest logs/rsl_rl) $(if $(LABELS),--labels $(LABELS),) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
 
 reset_logs:  ## Clear previous training
 	rm -rf ~/RL-Balancing-System/logs/

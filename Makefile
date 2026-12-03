@@ -14,6 +14,11 @@ CMD_VX ?= 1.0
 EVAL_MASS_LO ?= 0.0
 CHECKPOINT ?=
 EXTRA ?=
+PYTHON ?= python3
+TRAINED_KG ?=
+CSV ?=
+LABELS ?=
+PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 ALL_TERRAINS = flat random_rough slope 
 TERRAIN_OPTS = env.curriculum.terrain_levels=null \
 	'env.scene.terrain.terrain_generator.difficulty_range=[$(DIFF),$(DIFF)]' \

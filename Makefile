@@ -28,6 +28,8 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 #                 commands (rider tasks only: Twb-Rider, Twb-PID)
 #   fast          straight at FAST_VX on flat ground, close to what the motors can do
 # EVAL_WARMUP = seconds after a reset / command change that are not measured (0 = measure everything)
+# Each robot keeps ONE rider mass for the whole evaluation (rider_mass event in startup mode): a robot that falls
+# restarts with the same rider, so falls are counted against the right rider mass.
 EVAL_SCENARIO ?= cruise
 EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast
 EVAL_WARMUP ?= 0
@@ -98,11 +100,11 @@ video_terrain: ## Make video for specific terrains
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast): CSV + plots. Add CHECKPOINT=...
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast): CSV + plots. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
 	HEADLESS=1 ENABLE_CAMERAS=1 TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 256 physics=isaacsim_physx --video --video_length 1200 \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VX),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
-		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
+		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.events.rider_mass.mode=startup env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
 		env.curriculum.terrain_levels=null 'env.scene.terrain.terrain_generator.difficulty_range=[$(EV_DIFF),$(EV_DIFF)]' \
 		$(foreach t,$(filter-out $(EV_TERRAIN),$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EV_EXTRA) $(EXTRA)
 	$(PYTHON) $(PLOT_EVAL) --latest logs/rsl_rl --scenario $(EVAL_SCENARIO) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)

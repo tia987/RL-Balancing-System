@@ -53,3 +53,16 @@ gym.register(
 )
 
 
+# LQR baseline: same chair + rider body and the same command as the PID task; gains from a model of chair + rider
+# (mdp/lqr_design.py). Like the PID it needs a (dummy) checkpoint for `isaaclab play`, whose output it ignores.
+gym.register(
+    id="Twowheelbalance-Twb-LQR",
+    entry_point="TwoWheelBalance.tasks.twb.twb_env:TwbEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg_lqr:TwbLqrEnvCfg",
+        "default_agent": "rsl_rl",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_rider_cfg:PPORunnerRiderCfg",
+    },
+)
+

@@ -24,19 +24,20 @@ source env.sh
 TASK="Twowheelbalance-Twb-Rider"
 
 # Train
-make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024
-
-# Generate arrow videos
-for mass in 40 80 120; do
-    make video_arrow TASK="$TASK" RIDER_MASS="$mass"
-done
-
-# Generate terrain videos
-for terrain in flat random_rough slope; do
-    make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain"
-done
+# make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024
+#
+# # Generate arrow videos
+# for mass in 40 80 120; do
+#     make video_arrow TASK="$TASK" RIDER_MASS="$mass"
+# done
+#
+# # Generate terrain videos
+# for terrain in flat random_rough slope; do
+#     make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain"
+# done
 
 # Evaluate
-make eval_all TASK="$TASK" CHECKPOINT=logs/rsl_rl/twb/5_RL/model_3999.pt EVAL_MASS_LO=40 TRAINED_KG=40
-make eval_all TASK=Twowheelbalance-Twb-PID   CHECKPOINT=logs/rsl_rl/twb/6_PID/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
-make eval_plot EVAL_SCENARIO=slope CSV="logs/rsl_rl/twb/<rl run> logs/rsl_rl/twb/<pid folder>" LABELS="RL PID" TRAINED_KG=40
+# make eval_all TASK="$TASK" CHECKPOINT=logs/rsl_rl/twb/5_RL/model_3999.pt EVAL_MASS_LO=40 TRAINED_KG=40
+# make eval_all TASK=Twowheelbalance-Twb-PID   CHECKPOINT=logs/rsl_rl/twb/6_PID/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
+make eval_all TASK=Twowheelbalance-Twb-LQR   CHECKPOINT=logs/rsl_rl/twb/7_LQR/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
+make eval_plot EVAL_SCENARIO=slope CSV="logs/rsl_rl/twb/6_PID logs/rsl_rl/twb/5_RL" LABELS="PID RL" TRAINED_KG=40

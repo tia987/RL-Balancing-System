@@ -4,10 +4,13 @@
                   for the robot the camera follows. TWB_OVERLAY_ENV=<index> chooses another robot.
 
 2) TWB_EVAL=1     measurement of ALL robots instead of judging one robot in a video. After TWB_EVAL_STEPS policy steps
-                  (default 1100, just below the 1200 of the videos) it prints a table and writes a CSV into the run
+                  (default 1100 = 18 s) it prints a table and writes a CSV into the run
                   folder (eval_*.csv): per robot the rider mass, CoM offset, commanded and actual speed, pitch, torque,
                   torque sign flips per second and falls, plus a summary (speed per rider-mass group, and how much of
                   the speed error is explained by the CoM offset).
+                  Then it ends the play run itself, the same way Ctrl+C does (isaaclab play catches KeyboardInterrupt and
+                  closes the environment and the app normally). So `make eval` needs no --video to stop and can run
+                  with --viz none, without rendering anything.
                   TWB_EVAL_WARMUP: seconds after a reset or a command change that are NOT counted (default 0 = every
                   step is measured, the start from standstill included; 4 = only the steady cruising).
                   TWB_EVAL_TAG: scenario name put into the file name (eval_<tag>_<date>.csv), set by `make eval`.
@@ -41,7 +44,8 @@ class TwbEnv(ManagerBasedRLEnv):
                 for rec in getattr(self, "video_recorders", []):
                     grab = rec._get_frame
                     rec._get_frame = lambda grab=grab: self._twb_overlay(grab())
-            self._twb_eval_on = os.environ.get("TWB_EVAL", "0") == "1"
+            self._twb_eval_mode = os.environ.get("TWB_EVAL", "0") == "1"   # this play run is a measurement
+            self._twb_eval_on = self._twb_eval_mode                          # still measuring
         out = super().step(action)
         if self._twb_eval_on:
             try:
@@ -49,6 +53,12 @@ class TwbEnv(ManagerBasedRLEnv):
             except Exception as e:  # never break a run because of the measurement
                 print(f"[TWB eval] disabled: {e!r}")
                 self._twb_eval_on = False
+        if self._twb_eval_mode and (getattr(self, "_twb_eval_done", False) or not self._twb_eval_on):
+            # measurement written (or it failed): stop `isaaclab play` like Ctrl+C. Its playback loop catches
+            # KeyboardInterrupt, then closes the environment and the app as usual. Without this, a run without
+            # --video would never end.
+            print("[TWB eval] done, stopping the play run", flush=True)
+            raise KeyboardInterrupt
         return out
 
     def close(self):
@@ -240,4 +250,3 @@ def draw_text_box(frame: np.ndarray, lines: list[str]) -> np.ndarray:
         draw.text((20, 15 + k * line_h), s, font=font, fill=(255, 255, 255, 255))
     out = np.array(Image.alpha_composite(img, box).convert("RGB"))
     return out if arr.shape[-1] == 3 else np.concatenate([out, arr[..., 3:]], axis=-1)
-

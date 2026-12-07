@@ -1,4 +1,4 @@
-.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot
+.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot eval_compare
 
 # VENV_ACTIVATE = .env_isaaclab/bin/activate
 TASK ?= Twowheelbalance-Twb-Twb
@@ -18,6 +18,9 @@ PYTHON ?= python3
 TRAINED_KG ?=
 CSV ?=
 LABELS ?=
+# comparisons of several runs go to $(COMPARE_DIR)/<labels>/ (one folder per set of labels)
+COMPARE_DIR ?= comparison
+RUNS ?=
 PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 # make eval scenarios (EVAL_SCENARIO=...): each writes eval_<scenario>_<date>.csv + plots into the run folder
 #   cruise        straight at CMD_VX on flat ground (the old make eval)
@@ -112,8 +115,11 @@ eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|t
 eval_all:  ## Run make eval for every scenario in EVAL_SCENARIOS (a scenario that fails is skipped, the others still run)
 	@for s in $(EVAL_SCENARIOS); do $(MAKE) --no-print-directory eval EVAL_SCENARIO=$$s || echo "[eval_all] scenario $$s failed, continuing"; done
 
-eval_plot:  ## Plots + pass table for one scenario: newest CSV, or CSV="<run folder or csv> ..." LABELS="RL PID" to compare
-	$(PYTHON) $(PLOT_EVAL) $(if $(CSV),$(CSV),--latest logs/rsl_rl) --scenario $(EVAL_SCENARIO) $(if $(LABELS),--labels $(LABELS),) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
+eval_plot:  ## One scenario: newest CSV (plotted next to it), or CSV="<run folder or csv> ..." LABELS="RL PID" -> comparison/<labels>/<scenario>.png
+	$(PYTHON) $(PLOT_EVAL) $(if $(CSV),$(CSV),--latest logs/rsl_rl) --scenario $(EVAL_SCENARIO) $(if $(LABELS),--labels $(LABELS),) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),) --compare-dir $(COMPARE_DIR)
+
+eval_compare:  ## ALL scenarios of several runs: RUNS="<folder> <folder> ..." LABELS="RL PID LQR" -> comparison/<labels>/ (overview.png, one png per scenario, summary.md)
+	$(PYTHON) $(PLOT_EVAL) $(RUNS) --all-scenarios $(if $(LABELS),--labels $(LABELS),) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),) --compare-dir $(COMPARE_DIR)
 
 reset_logs:  ## Clear previous training
 	rm -rf ~/RL-Balancing-System/logs/
@@ -129,4 +135,5 @@ tensorboard:	## Start forwarded tensorboard live
 
 logs: ## Save logs on pc lab
 	scp -r logs/rsl_rl/twb/ mlucca@129.132.39.222:./RL-Balancing-System/logs/
+
 

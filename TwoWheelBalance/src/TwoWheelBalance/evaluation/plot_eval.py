@@ -5,8 +5,11 @@
     python .../plot_eval.py run1/eval_a.csv pid/eval_b.csv --labels RL PID     (compare: same axes, one colour each)
     python .../plot_eval.py logs/rsl_rl/twb/<rl run> logs/rsl_rl/twb/<pid run>  (a folder = its newest eval_*.csv)
     python .../plot_eval.py <rl run> <pid run> --scenario slope                 (only CSVs of that scenario)
+    python .../plot_eval.py <rl run> <pid run> <lqr run> --all-scenarios --labels RL PID LQR
+        every scenario found in the folders: one figure per scenario + overview.png + summary.md, written to
+        comparison/RL_PID_LQR/ (--compare-dir to change "comparison")
 
-Writes next to the (first) CSV:
+One CSV: writes next to the CSV. Several runs: writes into comparison/<labels>/ (--compare-dir). Files:
     <name>.png   panels against rider mass: reached speed, speed error, turn-rate error, pitch oscillation, torque,
                  torque reversals, falls (+ CoM offset vs speed error if the CoM was randomised)
     <name>.md    table per rider-mass group and the pass rate
@@ -190,14 +193,122 @@ def summary(runs: list[tuple[str, dict]], max_err: float, scenario: str) -> str:
     return "\n".join(L)
 
 
+SCENARIO_ORDER = ["cruise", "turn", "fast", "rider_moving", "rough", "slope"]
+
+
+def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str, max_err: float):
+    """Grouped bars: one group per scenario, one bar per run. table[scenario][label] = metrics dict."""
+    panels = [("pass_rate", "robots that pass [%]", 100), ("fell", "robots that fell at least once [%]", 100),
+              ("err", "speed error [m/s] (bar: mean, line: 10-90 % of robots)", None),
+              ("pitch_sd", "pitch oscillation [deg] (bar: mean, line: 10-90 %)", None)]
+    fig, axes = plt.subplots(2, 2, figsize=(15, 8), constrained_layout=True)
+    x = np.arange(len(scenarios))
+    width = 0.8 / max(len(labels), 1)
+    for ax, (key, title, ymax) in zip(axes.ravel(), panels):
+        for i, lab in enumerate(labels):
+            xs, ys, lo, hi = [], [], [], []
+            for j, sc in enumerate(scenarios):
+                m = table.get(sc, {}).get(lab)
+                if m is None:
+                    continue
+                xs.append(x[j] + (i - (len(labels) - 1) / 2) * width)
+                ys.append(m[key])
+                lo.append(m.get(key + "_p10", m[key])); hi.append(m.get(key + "_p90", m[key]))
+            c = COLORS[i % len(COLORS)]
+            ax.bar(xs, ys, width=width * 0.92, color=c, label=lab)
+            if key in ("err", "pitch_sd"):
+                ax.vlines(xs, lo, hi, color="0.25", lw=1.2)
+            if key == "pass_rate":
+                for xx, yy in zip(xs, ys):
+                    ax.text(xx, yy + 1.5, f"{yy:.0f}", ha="center", va="bottom", fontsize=7.5, color="0.25")
+        if key == "err":
+            ax.axhline(max_err, color="#b9322d", ls="--", lw=1)
+            ax.text(x[0] - 0.45, max_err, f" pass limit {max_err:g} m/s", ha="left", va="bottom", fontsize=8, color="#b9322d",
+                    bbox=dict(fc="white", ec="none", alpha=0.8, pad=1))
+        ax.set_xticks(x, [s.replace("_", " ") for s in scenarios])
+        ax.set_title(title, fontsize=10)
+        if ymax:
+            ax.set_ylim(0, ymax * 1.08)
+        else:
+            ax.set_ylim(bottom=0)
+        ax.grid(axis="y", alpha=0.25)
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[0, 1].legend(fontsize=9, frameon=False, loc="upper left")
+    fig.suptitle(f"make eval, all scenarios: {', '.join(labels)}   (pass = no fall, speed error < {max_err:g} m/s, "
+                 f"turn-rate error < {MAX_WZ_ERR:g} rad/s; missing bar = scenario not run)", fontsize=11)
+    fig.savefig(out_png, dpi=130)
+    plt.close(fig)
+
+
+def run_metrics(d: dict, max_err: float) -> dict:
+    p10 = lambda v: float(np.percentile(v, 10)); p90 = lambda v: float(np.percentile(v, 90))
+    return dict(n=len(d["vx"]), pass_rate=100 * passed(d, max_err).mean(), fell=100 * (d["falls"] > 0).mean(),
+                err=float(d["abs_err"].mean()), err_p10=p10(d["abs_err"]), err_p90=p90(d["abs_err"]),
+                werr=float(d.get("wz_abs_err", np.zeros(1)).mean()),
+                pitch_sd=float(d["pitch_sd_deg"].mean()), pitch_sd_p10=p10(d["pitch_sd_deg"]), pitch_sd_p90=p90(d["pitch_sd_deg"]),
+                flips=float(d["flips_per_s"].mean()))
+
+
+def all_scenarios(folders: list[str], labels: list[str], out_dir: str, max_err: float, trained_from):
+    found = {lab: {} for lab in labels}
+    for lab, f in zip(labels, folders):
+        if not os.path.isdir(f):
+            sys.exit(f"--all-scenarios needs run folders, {f} is not one")
+        for c in find_csvs(f, None):
+            sc = scenario_of(c)
+            if sc not in found[lab] or os.path.getmtime(c) > os.path.getmtime(found[lab][sc]):
+                found[lab][sc] = c
+    scen = {sc for v in found.values() for sc in v}
+    scenarios = [s for s in SCENARIO_ORDER if s in scen] + sorted(scen - set(SCENARIO_ORDER))
+    if not scenarios:
+        sys.exit("no eval_*.csv in the given folders")
+    os.makedirs(out_dir, exist_ok=True)
+    table, parts = {}, []
+    for sc in scenarios:
+        runs = [(lab, load(found[lab][sc])) for lab in labels if sc in found[lab]]
+        plot(runs, os.path.join(out_dir, f"{sc}.png"), max_err, trained_from, sc)
+        parts.append(summary(runs, max_err, sc).replace("# make eval summary", "## make eval summary", 1))
+        table[sc] = {}
+        for lab, d in runs:
+            table[sc][lab] = run_metrics(d, max_err)
+    overview(table, labels, scenarios, os.path.join(out_dir, "overview.png"), max_err)
+    L = [f"# make eval comparison: {', '.join(labels)}", "",
+         f"pass = no fall, mean speed error < {max_err:g} m/s and mean turn-rate error < {MAX_WZ_ERR:g} rad/s", "",
+         "| scenario | run | robots | pass | fell | speed error [m/s] | turn error [rad/s] | pitch std [deg] | reversals [1/s] * |",
+         "|---|---|---|---|---|---|---|---|---|"]
+    for sc in scenarios:
+        for lab in labels:
+            m = table[sc].get(lab)
+            if m is None:
+                L.append(f"| {sc} | {lab} | not run | | | | | | |")
+                continue
+            L.append(f"| {sc} | {lab} | {m['n']} | {m['pass_rate']:.0f} % | {m['fell']:.0f} % | {m['err']:.3f} | {m['werr']:.3f} | "
+                     f"{m['pitch_sd']:.2f} | {m['flips']:.1f} |")
+    L += ["", "\\* velocity drive: from Isaac Lab's torque estimate, not comparable with the torque-driven PID / LQR", "",
+          "CSVs used:", ""] + [f"- {lab} / {sc}: `{found[lab][sc]}`" for lab in labels for sc in scenarios if sc in found[lab]]
+    L += ["", "# Per scenario", ""] + parts
+    with open(os.path.join(out_dir, "summary.md"), "w") as fh:
+        fh.write("\n".join(L) + "\n")
+    print("\n".join(L[:len(scenarios) * len(labels) + 5]))
+    print(f"\nwritten to {out_dir}/: overview.png, {', '.join(s + '.png' for s in scenarios)}, summary.md")
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._+-]+", "-", name).strip("-") or "runs"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("csv", nargs="*", help="eval_*.csv files or run folders (folder = its newest eval_*.csv); several = comparison")
     p.add_argument("--latest", metavar="DIR",
                    help="use the newest eval_*.csv below DIR (e.g. logs/rsl_rl) or in the current folder")
-    p.add_argument("--labels", nargs="*", help="one label per CSV (default: the run folder name)")
+    p.add_argument("--labels", nargs="*", help="one label per CSV / folder (default: the run folder name)")
     p.add_argument("--scenario", default=None,
                    help="only use CSVs of this scenario (cruise, rough, slope, turn, rider_moving, fast) for folders/--latest")
+    p.add_argument("--all-scenarios", action="store_true",
+                   help="run folders only: every scenario found -> one figure each + overview.png + summary.md")
+    p.add_argument("--compare-dir", default="comparison",
+                   help="comparisons of several runs go to <compare-dir>/<labels>/ (a single CSV is plotted next to itself)")
     p.add_argument("--max-speed-error", type=float, default=0.2, help="pass limit for the mean speed error [m/s]")
     p.add_argument("--max-turn-error", type=float, default=0.3, help="pass limit for the mean turn-rate error [rad/s]")
     p.add_argument("--trained-from", type=float, default=None,
@@ -205,6 +316,15 @@ def main():
     a = p.parse_args()
     global MAX_WZ_ERR
     MAX_WZ_ERR = a.max_turn_error
+    if a.labels and len(a.labels) != len(a.csv) + (1 if a.latest else 0):
+        p.error(f"{len(a.labels)} labels for {len(a.csv) + (1 if a.latest else 0)} runs")
+    default_labels = lambda paths: [os.path.basename(os.path.normpath(f)) if os.path.isdir(f)
+                                    else os.path.basename(os.path.dirname(os.path.abspath(f))) or f for f in paths]
+    if a.all_scenarios:
+        labels = a.labels or default_labels(a.csv)
+        out_dir = os.path.join(a.compare_dir, _safe("_".join(labels)))
+        all_scenarios(a.csv, labels, out_dir, a.max_speed_error, a.trained_from)
+        return
     what = f"eval_{a.scenario}_*.csv" if a.scenario else "eval_*.csv"
     files = []
     for f in a.csv:
@@ -228,9 +348,14 @@ def main():
     if len(scenarios) > 1:
         print(f"WARNING: comparing different scenarios {scenarios}; use --scenario (make eval_plot EVAL_SCENARIO=...)")
     scenario = "+".join(scenarios)
-    labels = a.labels or [os.path.basename(os.path.dirname(os.path.abspath(f))) or f for f in files]
+    labels = a.labels or default_labels(files)
     runs = [(lab, load(f)) for lab, f in zip(labels, files)]
-    base = os.path.splitext(files[0])[0] + ("_compare" if len(files) > 1 else "")
+    if len(files) > 1:
+        out_dir = os.path.join(a.compare_dir, _safe("_".join(labels)))
+        os.makedirs(out_dir, exist_ok=True)
+        base = os.path.join(out_dir, scenario)
+    else:
+        base = os.path.splitext(files[0])[0]
     plot(runs, base + ".png", a.max_speed_error, a.trained_from, scenario)
     text = summary(runs, a.max_speed_error, scenario)
     with open(base + ".md", "w") as f:

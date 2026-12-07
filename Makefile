@@ -38,6 +38,10 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 EVAL_SCENARIO ?= cruise
 EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast autopilot
 EVAL_WARMUP ?= 0
+# EVAL_STEPS = policy steps measured per scenario (60 per second, 1100 = 18 s). make eval records NO video and
+# renders nothing: the run stops by itself after EVAL_STEPS (twb_env.py), then the CSV is plotted.
+# For a video of a scenario use make video_terrain / video_arrow.
+EVAL_STEPS ?= 1100
 EVAL_WZ ?= 0.5
 FAST_VX ?= 1.3
 EV_VX = $(CMD_VX)
@@ -108,8 +112,8 @@ video_terrain: ## Make video for specific terrains
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot): CSV + plots. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
-	HEADLESS=1 ENABLE_CAMERAS=1 TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 256 physics=isaacsim_physx --video --video_length 1200 \
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
+	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --viz none --num_envs 256 physics=isaacsim_physx \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VX),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.events.rider_mass.mode=startup env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
@@ -140,5 +144,3 @@ tensorboard:	## Start forwarded tensorboard live
 
 logs: ## Save logs on pc lab
 	scp -r logs/rsl_rl/twb/ mlucca@129.132.39.222:./RL-Balancing-System/logs/
-
-

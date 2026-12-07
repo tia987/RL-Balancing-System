@@ -193,7 +193,7 @@ def summary(runs: list[tuple[str, dict]], max_err: float, scenario: str) -> str:
     return "\n".join(L)
 
 
-SCENARIO_ORDER = ["cruise", "turn", "fast", "rider_moving", "rough", "slope"]
+SCENARIO_ORDER = ["cruise", "turn", "fast", "autopilot", "rider_moving", "rough", "slope"]
 
 
 def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str, max_err: float):
@@ -304,7 +304,7 @@ def main():
                    help="use the newest eval_*.csv below DIR (e.g. logs/rsl_rl) or in the current folder")
     p.add_argument("--labels", nargs="*", help="one label per CSV / folder (default: the run folder name)")
     p.add_argument("--scenario", default=None,
-                   help="only use CSVs of this scenario (cruise, rough, slope, turn, rider_moving, fast) for folders/--latest")
+                   help="only use CSVs of this scenario (cruise, rough, slope, turn, rider_moving, fast, autopilot) for folders/--latest")
     p.add_argument("--all-scenarios", action="store_true",
                    help="run folders only: every scenario found -> one figure each + overview.png + summary.md")
     p.add_argument("--compare-dir", default="comparison",

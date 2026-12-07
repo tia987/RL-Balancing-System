@@ -21,3 +21,4 @@ from .rider_body import rider_body_step, rider_lean_obs, joystick_command, rider
 from .pid_action import PIDBalanceAction, PIDBalanceActionCfg
 from .lqr_action import LQRBalanceAction, LQRBalanceActionCfg
 from .commands import TwbVelocityCommand, TwbVelocityCommandCfg
+from .autopilot import AutopilotCommand, AutopilotCommandCfg

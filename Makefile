@@ -30,11 +30,13 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 #   rider_moving  like cruise, but the rider's upper body drifts and makes sudden posture changes that are NOT
 #                 commands (rider tasks only: Twb-Rider, Twb-PID)
 #   fast          straight at FAST_VX on flat ground, close to what the motors can do
+#   autopilot     flat ground, the autopilot's fixed speed profile, same for every robot: 1 m/s (6 s), slow zone
+#                 0.4 m/s (5 s), stop (4 s), 1.2 m/s; ramps 0.8 m/s^2 up / 1.2 m/s^2 down (mdp/autopilot.py)
 # EVAL_WARMUP = seconds after a reset / command change that are not measured (0 = measure everything)
 # Each robot keeps ONE rider mass for the whole evaluation (rider_mass event in startup mode): a robot that falls
 # restarts with the same rider, so falls are counted against the right rider mass.
 EVAL_SCENARIO ?= cruise
-EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast
+EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast autopilot
 EVAL_WARMUP ?= 0
 EVAL_WZ ?= 0.5
 FAST_VX ?= 1.3
@@ -56,6 +58,9 @@ EV_WZ = $(EVAL_WZ)
 endif
 ifeq ($(EVAL_SCENARIO),rider_moving)
 EV_EXTRA = env.events.rider_body.params.sway=0.03 env.events.rider_body.params.pulse_rate=0.1 env.events.rider_body.params.pulse_amp=0.1
+endif
+ifeq ($(EVAL_SCENARIO),autopilot)
+EV_EXTRA = env.commands.base_velocity.mode=profile
 endif
 ifeq ($(EVAL_SCENARIO),fast)
 EV_VX = $(FAST_VX)
@@ -103,7 +108,7 @@ video_terrain: ## Make video for specific terrains
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast): CSV + plots. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot): CSV + plots. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
 	HEADLESS=1 ENABLE_CAMERAS=1 TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 256 physics=isaacsim_physx --video --video_length 1200 \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VX),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \

@@ -138,7 +138,10 @@ class TwbSceneCfg(InteractiveSceneCfg):
 class CommandsCfg:
     """Command specifications for the MDP."""
 
-    base_velocity = mdp.UniformVelocityCommandCfg(
+    # AutopilotCommandCfg with mode="off" behaves exactly like Isaac Lab's UniformVelocityCommandCfg;
+    # mode="random" = autopilot speed profiles, mode="profile" = one fixed profile (make eval EVAL_SCENARIO=autopilot)
+    base_velocity = mdp.AutopilotCommandCfg(
+        mode="off",
         asset_name="robot",
         resampling_time_range=(10.0, 10.0),
         rel_standing_envs=0.2,
@@ -378,3 +381,4 @@ class TwbEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.dt = 1 / 120
         self.sim.render_interval = self.decimation
         self.sim.physics = TwbPhysicsCfg()
+

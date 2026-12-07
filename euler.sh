@@ -37,7 +37,8 @@ TASK="Twowheelbalance-Twb-Rider"
 # done
 
 # Evaluate
+make eval_all TASK="$TASK" EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_all TASK="$TASK" CHECKPOINT=logs/rsl_rl/twb/5_RL/model_3999.pt EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_all TASK=Twowheelbalance-Twb-PID   CHECKPOINT=logs/rsl_rl/twb/6_PID/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
-make eval_all TASK=Twowheelbalance-Twb-LQR   CHECKPOINT=logs/rsl_rl/twb/7_LQR/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
-make eval_plot EVAL_SCENARIO=slope CSV="logs/rsl_rl/twb/7_LQR logs/rsl_rl/twb/5_RL" LABELS="LRQ RL" TRAINED_KG=40
+# make eval_all TASK=Twowheelbalance-Twb-LQR   CHECKPOINT=logs/rsl_rl/twb/7_LQR/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
+# make eval_plot EVAL_SCENARIO=slope CSV="logs/rsl_rl/twb/7_LQR logs/rsl_rl/twb/5_RL logs/rsl_rl/twb/6_PID" LABELS="LRQ RL PID" TRAINED_KG=40

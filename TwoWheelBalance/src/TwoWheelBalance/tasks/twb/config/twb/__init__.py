@@ -34,7 +34,9 @@ gym.register(
         "env_cfg_entry_point": f"{__name__}.env_cfg_rider:TwbRiderEnvCfg",
         "default_agent": "rsl_rl",
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_rider_cfg:PPORunnerRiderCfg",
-        # TODO: add distillation in the future
+        # student without rider mass / balance pitch, distilled from a trained teacher (make distill)
+        "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_rider_cfg:DistillationRunnerRiderCfg",
+        "rsl_rl_distillation_gru_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_rider_cfg:DistillationRunnerRiderGruCfg",
     },
 )
 
@@ -65,4 +67,3 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_rider_cfg:PPORunnerRiderCfg",
     },
 )
-

@@ -1,4 +1,4 @@
-.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot eval_compare
+.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot eval_compare distill distill_multi
 
 # VENV_ACTIVATE = .env_isaaclab/bin/activate
 TASK ?= Twowheelbalance-Twb-Twb
@@ -13,6 +13,11 @@ CMD_VX ?= 1.0
 # lightest rider in make eval (rider task: 40, it was trained with riders of 40-120 kg)
 EVAL_MASS_LO ?= 0.0
 CHECKPOINT ?=
+# which agent config play / video / eval use: rsl_rl_cfg_entry_point (PPO, PID, LQR), or for a distilled student
+# rsl_rl_distillation_cfg_entry_point (MLP) / rsl_rl_distillation_gru_cfg_entry_point (GRU)
+AGENT ?= rsl_rl_cfg_entry_point
+DISTILL_AGENT ?= rsl_rl_distillation_cfg_entry_point
+DISTILL_ITERATIONS ?= 1000
 EXTRA ?=
 PYTHON ?= python3
 TRAINED_KG ?=
@@ -84,7 +89,16 @@ train: ## Train the RL agent
 	isaaclab train --rl_library rsl_rl --task $(TASK) --viz none --num_envs $(NUM_ENVS) physics=$(PHYSICS) --max_iterations $(ITERATIONS)
 
 play:  ## Play/visualize the trained agent
-	isaaclab play --rl_library rsl_rl --task $(TASK) --checkpoint latest --viz kit physics=$(PHYSICS)
+	isaaclab play --rl_library rsl_rl --task $(TASK) --agent $(AGENT) --checkpoint latest --viz kit physics=$(PHYSICS)
+
+distill:  ## Student without privileged inputs from a trained teacher: CHECKPOINT=<teacher model_XXXX.pt> [DISTILL_AGENT=rsl_rl_distillation_gru_cfg_entry_point]
+	$(if $(CHECKPOINT),,$(error make distill needs CHECKPOINT=logs/rsl_rl/twb/<teacher run>/model_XXXX.pt))
+	isaaclab train --rl_library rsl_rl --task $(TASK) --agent $(DISTILL_AGENT) --viz none --num_envs $(NUM_ENVS) physics=$(PHYSICS) --max_iterations $(DISTILL_ITERATIONS) --checkpoint $(CHECKPOINT)
+
+distill_multi:  ## Same as distill on several GPUs of one node
+	$(if $(CHECKPOINT),,$(error make distill_multi needs CHECKPOINT=logs/rsl_rl/twb/<teacher run>/model_XXXX.pt))
+	python -m torch.distributed.run --nnodes=1 --nproc_per_node $(NUM_GPUS) --local_ranks_filter 0 --no-python \
+		isaaclab train --rl_library rsl_rl --task $(TASK) --agent $(DISTILL_AGENT) --viz none --num_envs $(NUM_ENVS) --max_iterations $(DISTILL_ITERATIONS) physics=$(PHYSICS) --distributed --checkpoint $(CHECKPOINT)
 
 train_verbose:  ## Train with verbose output
 	isaaclab train --rl_library rsl_rl --task $(TASK) --viz none --num_envs $(NUM_ENVS) physics=$(PHYSICS) --verbose --max_iterations $(ITERATIONS)
@@ -97,23 +111,23 @@ train_multi:  ## Train on several GPUs of one node
 		isaaclab train --rl_library rsl_rl --task $(TASK) --viz none --num_envs $(NUM_ENVS) --max_iterations $(ITERATIONS) physics=$(PHYSICS) --distributed
 
 play_video:  ## Play and record a video
-	HEADLESS=1 ENABLE_CAMERAS=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 128 physics=isaacsim_physx --video --video_length 10000 --video_interval 2000
+	HEADLESS=1 ENABLE_CAMERAS=1 isaaclab play --rl_library rsl_rl --task $(TASK) --agent $(AGENT) --viz kit --num_envs 128 physics=isaacsim_physx --video --video_length 10000 --video_interval 2000
 
 video_arrow: ## Add indication arrows to recording
-	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
+	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --agent $(AGENT) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
 	  $(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.debug_vis=True env.commands.base_velocity.heading_command=True  env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[1.0,1.0]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]'  env.observations.policy.enable_corruption=False \
 	  'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EXTRA)
 
 video_terrain: ## Make video for specific terrains 
-	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
+	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --agent $(AGENT) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.debug_vis=False env.commands.base_velocity.heading_command=False  env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[1.0,1.0]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
 eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
-	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --viz none --num_envs 256 physics=isaacsim_physx \
+	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EVAL_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --agent $(AGENT) --viz none --num_envs 256 physics=isaacsim_physx \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VX),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.events.rider_mass.mode=startup env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \

@@ -217,3 +217,4 @@ def rider_lean_obs(env, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot", join
 def joystick_command(env, command_name: str = "base_velocity") -> torch.Tensor:
     """Only the steering part (yaw rate) of the velocity command: what the handlebar / joystick gives the policy."""
     return env.command_manager.get_command(command_name)[:, 2:3]
+

@@ -32,7 +32,8 @@ make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 RUN_NAME=8_shared_co
 # done
 
 # Generate terrain videos
-for terrain in flat random_rough slope; do
+# for terrain in flat random_rough slope; do
+for terrain in flat; do
     make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain"
 done
 

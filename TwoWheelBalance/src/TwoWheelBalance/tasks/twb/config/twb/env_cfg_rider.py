@@ -106,9 +106,9 @@ class RiderEventCfg(EventCfg):
             "lean_shape": 0.5,          # 0.5 = curve: 8.5 deg at 1 m/s, posture changes at standstill ask for ~0 m/s;
                                         # 1.0 = straight line: 3.6 deg per m/s (for the old rule: 1.0 with speed_full 1.35)
             "lean_tau": (0.25, 0.6),    # s
-            "sway": 0.03,               # rad of random body movement that is not a command; try 0.03 later
-            "pulse_rate": 0.1,          # sudden posture changes per second (0 = off); listed here so that
-            "pulse_amp": 0.1,           # make eval EVAL_SCENARIO=rider_moving can switch them on from the command line
+            "sway": 0.0,                # rad of random body movement that is not a command (0 = still; run 8 used 0.03)
+            "pulse_rate": 0.0,          # sudden posture changes per second (0 = off; run 8 used 0.1)
+            "pulse_amp": 0.1,           # rad per posture change; make eval EVAL_SCENARIO=rider_moving switches them on
         },
     )
 

@@ -27,6 +27,8 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 #   rough         straight at CMD_VX on random rough ground, difficulty DIFF (1.0 = up to 3 cm bumps)
 #   slope         straight at CMD_VX across pyramid slopes, difficulty DIFF (1.0 = 20 %)
 #   turn          CMD_VX forward + EVAL_WZ rad/s turning, flat ground
+#   (in every scenario except rider_moving the rider sits still: no drift, no posture changes, whatever
+#    env_cfg_rider.py uses for training, so that the scenarios mean the same for every run)
 #   rider_moving  like cruise, but the rider's upper body drifts and makes sudden posture changes that are NOT
 #                 commands (rider tasks only: Twb-Rider, Twb-PID)
 #   fast          straight at FAST_VX on flat ground, close to what the motors can do
@@ -53,6 +55,8 @@ SWEEP_VMAX ?= 5.55
 SWEEP_WARMUP ?= 5
 EV_VX = $(CMD_VX)
 EV_VMIN = $(EV_VX)
+EV_SWAY = 0.0
+EV_PULSE = 0.0
 EV_WARMUP = $(EVAL_WARMUP)
 EV_WZ = 0.0
 EV_TERRAIN = flat
@@ -70,7 +74,8 @@ ifeq ($(EVAL_SCENARIO),turn)
 EV_WZ = $(EVAL_WZ)
 endif
 ifeq ($(EVAL_SCENARIO),rider_moving)
-EV_EXTRA = env.events.rider_body.params.sway=0.03 env.events.rider_body.params.pulse_rate=0.1 env.events.rider_body.params.pulse_amp=0.1
+EV_SWAY = 0.03
+EV_PULSE = 0.1
 endif
 ifeq ($(EVAL_SCENARIO),autopilot)
 EV_EXTRA = env.commands.base_velocity.mode=profile
@@ -103,6 +108,8 @@ endif
 TRAIN_VMAX ?=
 RUN_NAME ?=
 LEAN_RULE ?=
+IS_RIDER = $(strip $(foreach t,-Rider -PID -LQR,$(findstring $(t),$(TASK))))
+EV_RIDER = $(if $(IS_RIDER),env.events.rider_body.params.sway=$(EV_SWAY) env.events.rider_body.params.pulse_rate=$(EV_PULSE) env.events.rider_body.params.pulse_amp=0.1,)
 EV_LEAN = $(if $(filter old,$(LEAN_RULE)),env.events.rider_body.params.speed_full=1.34615 env.events.rider_body.params.lean_shape=1.0,)
 COMMA := ,
 TRAIN_OPTS = $(EV_LEAN) $(if $(TRAIN_VMAX),'env.commands.base_velocity.ranges.lin_vel_x=[-1.0$(COMMA)$(TRAIN_VMAX)]',) $(if $(RUN_NAME),--run_name $(RUN_NAME),)
@@ -150,13 +157,15 @@ video_terrain: ## Make video for specific terrains
 		$(TERRAIN_OPTS)
 
 eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
+	@date "+[make eval] $(EVAL_SCENARIO): start Isaac Sim %H:%M:%S"
 	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EV_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --viz none --num_envs 256 physics=isaacsim_physx \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VMIN),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.events.rider_mass.mode=startup env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
 		env.curriculum.terrain_levels=null 'env.scene.terrain.terrain_generator.difficulty_range=[$(EV_DIFF),$(EV_DIFF)]' \
-		$(foreach t,$(filter-out $(EV_TERRAIN),$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EV_EXTRA) $(EV_LEAN) $(EXTRA)
-	$(PYTHON) $(PLOT_EVAL) --latest logs/rsl_rl --scenario $(EVAL_SCENARIO) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
+		$(foreach t,$(filter-out $(EV_TERRAIN),$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EV_RIDER) $(EV_EXTRA) $(EV_LEAN) $(EXTRA)
+	@date "+[make eval] $(EVAL_SCENARIO): Isaac Sim closed %H:%M:%S"
+	$(PYTHON) $(PLOT_EVAL) --latest $(if $(CHECKPOINT),$(dir $(CHECKPOINT)),logs/rsl_rl) --scenario $(EVAL_SCENARIO) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
 
 eval_all:  ## Run make eval for every scenario in EVAL_SCENARIOS (a scenario that fails is skipped, the others still run)
 	@for s in $(EVAL_SCENARIOS); do $(MAKE) --no-print-directory eval EVAL_SCENARIO=$$s || echo "[eval_all] scenario $$s failed, continuing"; done
@@ -181,3 +190,6 @@ tensorboard:	## Start forwarded tensorboard live
 
 logs: ## Save logs on pc lab
 	scp -r logs/rsl_rl/twb/ mlucca@129.132.39.222:./RL-Balancing-System/logs/
+
+
+

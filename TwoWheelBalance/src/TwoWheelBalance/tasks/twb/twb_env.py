@@ -11,6 +11,20 @@
                   Then it ends the play run itself, the same way Ctrl+C does (isaaclab play catches KeyboardInterrupt and
                   closes the environment and the app normally). So `make eval` needs no --video to stop and can run
                   with --viz none, without rendering anything.
+                  Shared control (how much the chair does what the rider asks, and how close it gets to its limits),
+                  extra CSV columns:
+                    wish_vx           speed the rider asks for: the speed their intended lean expresses (rider tasks,
+                                      mdp.rider_intent_speed), else the command
+                    authority         rider's authority, 1 = the chair does exactly what the rider asks, 0 = it does
+                                      something else: mean of clip(1 - |v - wish| / max(|wish|, 0.3 m/s), 0, 1)
+                    slower_share      share of the time it was more than 0.2 m/s slower than the wish (chair holds back)
+                    faster_share      share of the time it was more than 0.2 m/s faster than the wish (overshoot)
+                    load_mean/max     wheel torque / motor limit, averaged over 0.5 s (mean, largest)
+                    near_limit_share  share of the time that load was above 0.9
+                    wheel_speed_max   fastest wheel / wheel speed limit (1 = no speed left to catch a forward fall)
+                    max_tilt_deg      largest |pitch|
+                  The largest values and near_limit_share leave out the first second after every (re)start, where the
+                  robot starts tilted on purpose. Torques of the velocity drive are Isaac Lab's estimate.
                   TWB_EVAL_WARMUP: seconds after a reset or a command change that are NOT counted (default 0 = every
                   step is measured, the start from standstill included; 4 = only the steady cruising).
                   TWB_EVAL_TAG: scenario name put into the file name (eval_<tag>_<date>.csv), set by `make eval`.
@@ -57,7 +71,7 @@ class TwbEnv(ManagerBasedRLEnv):
             # measurement written (or it failed): stop `isaaclab play` like Ctrl+C. Its playback loop catches
             # KeyboardInterrupt, then closes the environment and the app as usual. Without this, a run without
             # --video would never end.
-            print("[TWB eval] done, stopping the play run", flush=True)
+            print(f"[TWB eval] {time.strftime('%H:%M:%S')}: done, closing Isaac Sim", flush=True)
             raise KeyboardInterrupt
         return out
 
@@ -84,13 +98,22 @@ class TwbEnv(ManagerBasedRLEnv):
         n, dev = self.num_envs, self.device
         if not hasattr(self, "_ev"):
             self._ev = {k: torch.zeros(n, device=dev) for k in
-                        ("n", "cmd", "vx", "abs_err", "wz_err", "pitch", "pitch2", "tau", "flips", "falls", "rider")}
+                        ("n", "cmd", "vx", "abs_err", "wz_err", "pitch", "pitch2", "tau", "flips", "falls", "rider",
+                         "wish", "auth", "slower", "faster", "load", "n_settled", "near",
+                         "load_max", "wspd_max", "tilt_max")}
+            self._ev_load = torch.zeros(n, device=dev)                   # wheel torque / limit, averaged over 0.5 s
+            wj = self._twb_wheel_joints()
+            self._ev_tau_lim = self._twb_limit("joint_effort_limits", wj, 144.0)   # N.m  (6 N.m motor x 24)
+            self._ev_w_lim = self._twb_limit("joint_vel_limits", wj, 18.5)         # rad/s (20 km/h / 0.3 m)
             self._ev_prev_tau = torch.zeros(n, device=dev)
             self._ev_prev_cmd = torch.zeros(n, 3, device=dev)
             self._ev_const = torch.zeros(n, device=dev)                  # seconds the command has been constant
             self._ev_steps = 0
             self._ev_warm = float(os.environ.get("TWB_EVAL_WARMUP", "0"))
             self._ev_total = int(os.environ.get("TWB_EVAL_STEPS", "1100"))
+            self._ev_t0 = time.time()        # wall clock: where the time of a make eval goes (startup / measuring / closing)
+            print(f"[TWB eval] {time.strftime('%H:%M:%S')}: Isaac Sim, scene and policy loaded, measuring "
+                  f"{self._ev_total} steps", flush=True)
         ev = self._ev
         cmd = self.command_manager.get_command("base_velocity")
         changed = (cmd - self._ev_prev_cmd).abs().sum(1) > 1e-4
@@ -115,6 +138,26 @@ class TwbEnv(ManagerBasedRLEnv):
         ev["flips"] += ok * ((tau * self._ev_prev_tau) < 0).float()
         if hasattr(self, "rider_mass"):
             ev["rider"] += ok * self.rider_mass
+        # shared control: what the rider asks for vs what the chair does, and how close it is to its limits
+        wish = self._twb_wish(cmd)
+        dev_v = (v[:, 0] - wish).abs()
+        fwd = torch.where(wish >= 0, torch.ones_like(wish), -torch.ones_like(wish))
+        ev["wish"] += ok * wish
+        ev["auth"] += ok * (1.0 - dev_v / wish.abs().clamp(min=0.3)).clamp(0.0, 1.0)
+        ev["slower"] += ok * (fwd * (wish - v[:, 0]) > 0.2).float()
+        ev["faster"] += ok * (fwd * (v[:, 0] - wish) > 0.2).float()
+        wj = self._twb_wheel_joints()
+        load_now = (_t(robot.data.applied_torque)[:, wj].abs() / self._ev_tau_lim.unsqueeze(1)).mean(1)
+        self._ev_load += (load_now - self._ev_load) * min(self.step_dt / 0.5, 1.0)
+        self._ev_load = torch.where(new_episode | (self._ev_steps == 0), load_now, self._ev_load)
+        ev["load"] += ok * self._ev_load
+        settled = ok * (self.episode_length_buf.float() * self.step_dt >= 1.0).float()   # not the tilted start
+        ev["n_settled"] += settled
+        ev["near"] += settled * (self._ev_load > 0.9).float()
+        wspd = (_t(robot.data.joint_vel)[:, wj].abs() / self._ev_w_lim.unsqueeze(1)).amax(1)
+        ev["load_max"] = torch.maximum(ev["load_max"], settled * self._ev_load)
+        ev["wspd_max"] = torch.maximum(ev["wspd_max"], settled * wspd)
+        ev["tilt_max"] = torch.maximum(ev["tilt_max"], settled * pitch.abs())
         self._ev_prev_tau = tau.clone()
         self._ev_steps += 1
         if self._ev_steps == self._ev_total:
@@ -122,6 +165,8 @@ class TwbEnv(ManagerBasedRLEnv):
 
     def _twb_eval_report(self):
         self._twb_eval_done = True
+        print(f"[TWB eval] {time.strftime('%H:%M:%S')}: measured {self._ev_steps} steps in "
+              f"{time.time() - getattr(self, '_ev_t0', time.time()):.0f} s", flush=True)
         if not hasattr(self, "_ev"):
             return
         ev = {k: x.detach().cpu().numpy().astype(np.float64) for k, x in self._ev.items()}
@@ -133,6 +178,10 @@ class TwbEnv(ManagerBasedRLEnv):
         tau, flips = ev["tau"] / n, ev["flips"] / (n * self.step_dt)
         rider = ev["rider"] / n
         abs_err, wz_err = ev["abs_err"] / n, ev["wz_err"] / n
+        wish, auth = ev["wish"] / n, ev["auth"] / n
+        slower, faster, load = ev["slower"] / n, ev["faster"] / n, ev["load"] / n
+        near = ev["near"] / np.maximum(ev["n_settled"], 1.0)
+        tilt_max = np.degrees(ev["tilt_max"])
         com = np.full((self.num_envs, 3), np.nan)
         try:
             robot = self.scene["robot"]
@@ -146,10 +195,13 @@ class TwbEnv(ManagerBasedRLEnv):
         path = os.path.join(folder, time.strftime(f"eval_{tag + '_' if tag else ''}%Y-%m-%d_%H-%M-%S.csv"))
         try:
             with open(path, "w") as f:
-                f.write("robot,rider_kg,com_x_cm,com_z_cm,cmd_vx,vx,abs_err,wz_abs_err,pitch_deg,pitch_sd_deg,abs_torque,flips_per_s,falls,samples\n")
+                f.write("robot,rider_kg,com_x_cm,com_z_cm,cmd_vx,vx,abs_err,wz_abs_err,pitch_deg,pitch_sd_deg,abs_torque,flips_per_s,falls,samples,"
+                        "wish_vx,authority,slower_share,faster_share,load_mean,load_max,near_limit_share,wheel_speed_max,max_tilt_deg\n")
                 for i in range(self.num_envs):
                     f.write(f"{i},{rider[i]:.1f},{com[i,0]*100:.2f},{com[i,2]*100:.2f},{cmd[i]:.3f},{vx[i]:.3f},{abs_err[i]:.3f},"
-                            f"{wz_err[i]:.3f},{pitch[i]:.2f},{pitch_sd[i]:.2f},{tau[i]:.2f},{flips[i]:.2f},{int(ev['falls'][i])},{int(ev['n'][i])}\n")
+                            f"{wz_err[i]:.3f},{pitch[i]:.2f},{pitch_sd[i]:.2f},{tau[i]:.2f},{flips[i]:.2f},{int(ev['falls'][i])},{int(ev['n'][i])},"
+                            f"{wish[i]:.3f},{auth[i]:.3f},{slower[i]:.3f},{faster[i]:.3f},{load[i]:.3f},{ev['load_max'][i]:.3f},"
+                            f"{near[i]:.3f},{ev['wspd_max'][i]:.3f},{tilt_max[i]:.2f}\n")
         except OSError as e:
             path = f"(not written: {e})"
         # --- summary
@@ -159,7 +211,8 @@ class TwbEnv(ManagerBasedRLEnv):
             def line(name, m):
                 return (f"{name:<22s} robots {int(m.sum()):4d} | cmd {cmd[m].mean():+5.2f} | speed {vx[m].mean():+5.2f} +- {vx[m].std():4.2f} "
                         f"(min {vx[m].min():+5.2f}, max {vx[m].max():+5.2f}) | |error| {abs_err[m].mean():4.2f} | pitch sd {pitch_sd[m].mean():4.1f} deg | "
-                        f"|torque| {tau[m].mean():5.1f} N.m | flips {flips[m].mean():4.1f}/s | falls {int(ev['falls'][m].sum())}")
+                        f"|torque| {tau[m].mean():5.1f} N.m | flips {flips[m].mean():4.1f}/s | falls {int(ev['falls'][m].sum())} | "
+                        f"authority {auth[m].mean():4.2f} | max tilt {tilt_max[m].max():4.1f} deg")
             L.append(line("all robots", seen))
             if rider[seen].max() - rider[seen].min() > 10.0:
                 edges = np.arange(0.0, rider[seen].max() + 20.0, 20.0)
@@ -175,6 +228,26 @@ class TwbEnv(ManagerBasedRLEnv):
                              f"(r^2 = {r*r:.2f} of the robot-to-robot differences)")
         L.append("=" * 100)
         print("\n".join(L), flush=True)
+
+    def _twb_wish(self, cmd: torch.Tensor) -> torch.Tensor:
+        """Forward speed the rider asks for: their intended lean (rider tasks), else the command."""
+        if hasattr(self, "rider_lean_target"):
+            try:
+                from .mdp.rider_body import rider_intent_speed
+                return rider_intent_speed(self)
+            except Exception:
+                pass
+        return cmd[:, 0]
+
+    def _twb_limit(self, field: str, joints: list[int], default: float) -> torch.Tensor:
+        """Per-robot joint limit (e.g. joint_effort_limits) of the wheels, or `default` if not available / not set."""
+        try:
+            lim = _t(getattr(self.scene["robot"].data, field))[:, joints].float().mean(1)
+            if torch.isfinite(lim).all() and (lim > 0).all() and (lim < 1e6).all():
+                return lim
+        except Exception:
+            pass
+        return torch.full((self.num_envs,), default, device=self.device)
 
     # ------------------------------------------------------------------ overlay
     def _twb_env_index(self) -> int:

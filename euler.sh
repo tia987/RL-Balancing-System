@@ -24,7 +24,7 @@ source env.sh
 TASK="Twowheelbalance-Twb-Rider"
 
 # Train
-make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024
+make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 RUN_NAME=8_shared_control_v=1.0 || exit 1
 
 # # Generate arrow videos
 # for mass in 40 80 120; do

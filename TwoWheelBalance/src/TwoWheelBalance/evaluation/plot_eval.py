@@ -16,6 +16,12 @@ One CSV: writes next to the CSV. Several runs: writes into comparison/<labels>/ 
 
 A robot PASSES when it did not fall, its mean speed error is below --max-speed-error (default 0.2 m/s) and its mean
 turn-rate error below --max-turn-error (default 0.3 rad/s), the definition of "works" from meeting 12.
+
+Shared control (scenarios sweep / sweep_slope: every robot asks for one speed, 0 to 20 km/h): the figure shows,
+against the speed the rider asks for, the reached speed, the rider's authority (1 = the chair does exactly what the
+rider asks), how often the chair holds back, falls, torque near the limit, wheel-speed headroom and the largest tilt.
+"Pass" does not apply there: the sweep asks for unsafe speeds on purpose. CSVs from before these columns existed
+still work; the new panels and columns stay empty for them.
 Old CSVs without a scenario in the name count as scenario "cruise".
 Needs only numpy and matplotlib (no Isaac Sim), so it also runs on a laptop.
 """
@@ -81,6 +87,29 @@ def passed(d: dict[str, np.ndarray], max_err: float) -> np.ndarray:
     if "wz_abs_err" in d:
         ok &= d["wz_abs_err"] < MAX_WZ_ERR
     return ok
+
+
+SWEEP_BIN = 0.5      # m/s, width of the asked-speed bins in the sweep figure
+FALL_DEG = 34.4      # bad_orientation termination: 0.6 rad
+
+
+def is_sweep(scenario: str) -> bool:
+    return scenario.startswith("sweep")
+
+
+def col(d: dict, name: str) -> np.ndarray:
+    """A column, or NaNs if the CSV was written before that column existed."""
+    return d[name] if name in d else np.full(len(d["vx"]), np.nan)
+
+
+def nanmean(v) -> float:
+    v = np.asarray(v, dtype=float)
+    return float(np.nanmean(v)) if np.isfinite(v).any() else float("nan")
+
+
+def nanpct(v, q) -> float:
+    v = np.asarray(v, dtype=float)
+    return float(np.nanpercentile(v, q)) if np.isfinite(v).any() else float("nan")
 
 
 def binned_median(ax, x, y, color, width=10.0):
@@ -180,11 +209,13 @@ def summary(runs: list[tuple[str, dict]], max_err: float, scenario: str) -> str:
     for label, d in runs:
         wz = d.get("wz_abs_err", np.zeros_like(d["vx"]))
         L += [f"## {label}", "",
-              "| rider mass | robots | speed [m/s] | speed error [m/s] | turn error [rad/s] | pitch std [deg] | |torque| [N.m] | reversals [1/s] | fell | pass |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+              "| rider mass | robots | speed [m/s] | speed error [m/s] | turn error [rad/s] | pitch std [deg] | |torque| [N.m] | reversals [1/s] | authority | max tilt [deg] | fell | pass |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        auth, tilt = col(d, "authority"), col(d, "max_tilt_deg")
         def row(name, m):
             return (f"| {name} | {int(m.sum())} | {d['vx'][m].mean():.2f} | {d['abs_err'][m].mean():.2f} | {wz[m].mean():.2f} | "
                     f"{d['pitch_sd_deg'][m].mean():.2f} | {d['abs_torque'][m].mean():.1f} | {d['flips_per_s'][m].mean():.1f} | "
+                    f"{nanmean(auth[m]):.2f} | {nanpct(tilt[m], 100):.1f} | "
                     f"{100 * (d['falls'][m] > 0).mean():.0f} % | {100 * passed(d, max_err)[m].mean():.0f} % |")
         L.append(row("all", np.ones_like(d["vx"], dtype=bool)))
         for lo, hi, m in mass_groups(d["rider_kg"]):
@@ -193,15 +224,120 @@ def summary(runs: list[tuple[str, dict]], max_err: float, scenario: str) -> str:
     return "\n".join(L)
 
 
-SCENARIO_ORDER = ["cruise", "turn", "fast", "autopilot", "rider_moving", "rough", "slope"]
+def plot_sweep(runs: list[tuple[str, dict]], out_png: str, scenario: str):
+    """Shared control: everything against the speed the rider asks for (one speed per robot)."""
+    fig, axes = plt.subplots(2, 4, figsize=(18, 7.8), constrained_layout=True)
+    axes = axes.ravel()
+    vmax = max(float(np.nanmax(d["cmd_vx"])) for _, d in runs)
+
+    def scatter(ax, y_of, title, x_key="cmd_vx", width=SWEEP_BIN):
+        for i, (label, d) in enumerate(runs):
+            y = y_of(d)
+            ok = np.isfinite(y)
+            if not ok.any():
+                continue
+            c = COLORS[i % len(COLORS)]
+            ax.scatter(d[x_key][ok], y[ok], s=9, alpha=0.45, color=c, label=label)
+            binned_median(ax, d[x_key][ok], y[ok], c, width=width)
+        ax.set_title(title, fontsize=10)
+
+    def note(ax, y, text, color="0.4"):
+        lo, hi = ax.get_ylim()
+        if y > hi:                         # keep the reference line (and its label) inside the panel
+            ax.set_ylim(lo, y * 1.08)
+        ax.axhline(y, color=color, ls="--", lw=1)
+        ax.text(ax.get_xlim()[1], y, text + " ", ha="right", va="bottom", fontsize=8, color=color,
+                bbox=dict(fc="white", ec="none", alpha=0.8, pad=1))
+
+    ax = axes[0]
+    scatter(ax, lambda d: d["vx"], "reached speed [m/s]")
+    ax.plot([0, vmax], [0, vmax], color="0.4", ls="--", lw=1)
+    ax.text(0.45 * vmax, 0.45 * vmax, "what the rider asks  ", ha="right", va="bottom", fontsize=8, color="0.4")
+    note(ax, 5.55, "wheel limit (20 km/h)", "#b9322d")
+    scatter(axes[1], lambda d: col(d, "authority"), "rider's authority (1 = does what the rider asks)")
+    axes[1].set_ylim(0, 1.05)
+    # falls per asked-speed bin
+    ax = axes[2]
+    edges = np.arange(0.0, vmax + SWEEP_BIN, SWEEP_BIN)
+    width = SWEEP_BIN * 0.8 / max(len(runs), 1)
+    for i, (label, d) in enumerate(runs):
+        xs, share = [], []
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            m = (d["cmd_vx"] >= lo) & (d["cmd_vx"] < hi)
+            if m.any():
+                xs.append((lo + hi) / 2 + (i - (len(runs) - 1) / 2) * width)
+                share.append(100.0 * (d["falls"][m] > 0).mean())
+        ax.bar(xs, share, width=width, color=COLORS[i % len(COLORS)], alpha=0.8, label=label)
+    ax.set_title(f"robots that fell [%] per {SWEEP_BIN:g} m/s", fontsize=10)
+    ax.set_ylim(0, 100)
+    if all((d["falls"] == 0).all() for _, d in runs):
+        ax.text(vmax / 2, 50, "no robot fell", ha="center", va="center", fontsize=12, color="#28824b")
+    scatter(axes[3], lambda d: 100 * col(d, "slower_share"), "chair holds back: > 0.2 m/s slower than asked [% of time]")
+    axes[3].set_ylim(-3, 103)
+    scatter(axes[4], lambda d: 100 * col(d, "near_limit_share"), "torque above 90 % of the limit [% of time] *")
+    axes[4].set_ylim(-3, 103)
+    scatter(axes[5], lambda d: col(d, "wheel_speed_max"), "fastest wheel / wheel speed limit")
+    axes[5].set_ylim(0, 1.1)
+    note(axes[5], 1.0, "no speed left to catch a forward fall", "#b9322d")
+    scatter(axes[6], lambda d: col(d, "max_tilt_deg"), "largest tilt [deg]")
+    axes[6].set_ylim(bottom=0)
+    note(axes[6], FALL_DEG, f"fall ({FALL_DEG:g} deg)", "#b9322d")
+    scatter(axes[7], lambda d: col(d, "authority"), "rider's authority vs rider mass", x_key="rider_kg", width=10.0)
+    axes[7].set_ylim(0, 1.05)
+    for k, ax in enumerate(axes):
+        ax.set_xlabel("rider mass [kg]" if k == 7 else "speed the rider asks for [m/s]")
+        ax.grid(alpha=0.25)
+    if len(runs) > 1:
+        axes[0].legend(fontsize=8, markerscale=2, loc="upper left")
+    parts = ", ".join(f"{label}: authority {nanmean(col(d, 'authority')):.2f}, fell {100 * (d['falls'] > 0).mean():.0f} %"
+                      for label, d in runs)
+    fig.suptitle(f"make eval, scenario {scenario}: every robot asks for one speed from 0 to {vmax:.2f} m/s   ({parts})",
+                 fontsize=11)
+    try:                                   # keep a strip at the bottom free for the footnote
+        fig.get_layout_engine().set(rect=(0.0, 0.025, 1.0, 0.975))
+    except Exception:
+        pass
+    fig.text(0.995, 0.003, "* velocity drive: Isaac Lab's estimate of the torque, not the solver's value; "
+             "torque drive (PID, LQR): exact.  Lines: median per bin.", ha="right", va="bottom", fontsize=7.5, color="0.4")
+    fig.savefig(out_png, dpi=130)
+    plt.close(fig)
+
+
+def summary_sweep(runs: list[tuple[str, dict]], scenario: str, width: float = 1.0) -> str:
+    L = [f"# make eval summary, scenario {scenario}", "",
+         "every robot asks for one speed (column 'asked'); authority 1 = the chair does exactly what the rider asks;",
+         "held back = share of the time > 0.2 m/s slower than asked; near limit = share of the time the torque is above",
+         "90 % of the limit (velocity drive: Isaac Lab's estimate); top wheel = fastest wheel / wheel speed limit", ""]
+    for label, d in runs:
+        L += [f"## {label}", "",
+              "| asked [m/s] | robots | reached [m/s] | authority | held back | faster | near limit | top wheel | max tilt [deg] | fell |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+        def row(name, m):
+            return (f"| {name} | {int(m.sum())} | {d['vx'][m].mean():.2f} | {nanmean(col(d, 'authority')[m]):.2f} | "
+                    f"{100 * nanmean(col(d, 'slower_share')[m]):.0f} % | {100 * nanmean(col(d, 'faster_share')[m]):.0f} % | "
+                    f"{100 * nanmean(col(d, 'near_limit_share')[m]):.0f} % | {nanpct(col(d, 'wheel_speed_max')[m], 100):.2f} | "
+                    f"{nanpct(col(d, 'max_tilt_deg')[m], 100):.1f} | {100 * (d['falls'][m] > 0).mean():.0f} % |")
+        L.append(row("all", np.ones_like(d["vx"], dtype=bool)))
+        edges = np.arange(0.0, d["cmd_vx"].max() + width, width)
+        for lo, hi in zip(edges[:-1], edges[1:]):
+            m = (d["cmd_vx"] >= lo) & (d["cmd_vx"] < hi)
+            if m.any():
+                L.append(row(f"{lo:.0f}-{hi:.0f}", m))
+        L.append("")
+    return "\n".join(L)
+
+
+SCENARIO_ORDER = ["cruise", "turn", "fast", "autopilot", "rider_moving", "rough", "slope", "sweep", "sweep_slope"]
 
 
 def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str, max_err: float):
     """Grouped bars: one group per scenario, one bar per run. table[scenario][label] = metrics dict."""
-    panels = [("pass_rate", "robots that pass [%]", 100), ("fell", "robots that fell at least once [%]", 100),
+    panels = [("pass_rate", "robots that pass [%] (sweeps: does not apply)", 100), ("fell", "robots that fell at least once [%]", 100),
               ("err", "speed error [m/s] (bar: mean, line: 10-90 % of robots)", None),
-              ("pitch_sd", "pitch oscillation [deg] (bar: mean, line: 10-90 %)", None)]
-    fig, axes = plt.subplots(2, 2, figsize=(15, 8), constrained_layout=True)
+              ("auth", "rider's authority (bar: mean, line: 10-90 %)", 1),
+              ("pitch_sd", "pitch oscillation [deg] (bar: mean, line: 10-90 %)", None),
+              ("tilt", "largest tilt per robot [deg] (bar: mean, line: 10-90 %)", None)]
+    fig, axes = plt.subplots(2, 3, figsize=(20, 8), constrained_layout=True)
     x = np.arange(len(scenarios))
     width = 0.8 / max(len(labels), 1)
     for ax, (key, title, ymax) in zip(axes.ravel(), panels):
@@ -209,14 +345,14 @@ def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str,
             xs, ys, lo, hi = [], [], [], []
             for j, sc in enumerate(scenarios):
                 m = table.get(sc, {}).get(lab)
-                if m is None:
+                if m is None or m.get(key) is None or not np.isfinite(m[key]):
                     continue
                 xs.append(x[j] + (i - (len(labels) - 1) / 2) * width)
                 ys.append(m[key])
                 lo.append(m.get(key + "_p10", m[key])); hi.append(m.get(key + "_p90", m[key]))
             c = COLORS[i % len(COLORS)]
             ax.bar(xs, ys, width=width * 0.92, color=c, label=lab)
-            if key in ("err", "pitch_sd"):
+            if key in ("err", "pitch_sd", "auth", "tilt"):
                 ax.vlines(xs, lo, hi, color="0.25", lw=1.2)
             if key == "pass_rate":
                 for xx, yy in zip(xs, ys):
@@ -226,6 +362,7 @@ def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str,
             ax.text(x[0] - 0.45, max_err, f" pass limit {max_err:g} m/s", ha="left", va="bottom", fontsize=8, color="#b9322d",
                     bbox=dict(fc="white", ec="none", alpha=0.8, pad=1))
         ax.set_xticks(x, [s.replace("_", " ") for s in scenarios])
+        ax.set_xlim(-0.5, len(scenarios) - 0.5)
         ax.set_title(title, fontsize=10)
         if ymax:
             ax.set_ylim(0, ymax * 1.08)
@@ -234,15 +371,22 @@ def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str,
         ax.grid(axis="y", alpha=0.25)
         ax.spines[["top", "right"]].set_visible(False)
     axes[0, 1].legend(fontsize=9, frameon=False, loc="upper left")
+    for j, sc in enumerate(scenarios):
+        if is_sweep(sc):
+            axes[0, 0].text(x[j], 4, "n/a", ha="center", va="bottom", fontsize=8, color="0.45")
     fig.suptitle(f"make eval, all scenarios: {', '.join(labels)}   (pass = no fall, speed error < {max_err:g} m/s, "
                  f"turn-rate error < {MAX_WZ_ERR:g} rad/s; missing bar = scenario not run)", fontsize=11)
     fig.savefig(out_png, dpi=130)
     plt.close(fig)
 
 
-def run_metrics(d: dict, max_err: float) -> dict:
+def run_metrics(d: dict, max_err: float, scenario: str = "") -> dict:
     p10 = lambda v: float(np.percentile(v, 10)); p90 = lambda v: float(np.percentile(v, 90))
-    return dict(n=len(d["vx"]), pass_rate=100 * passed(d, max_err).mean(), fell=100 * (d["falls"] > 0).mean(),
+    auth, tilt = col(d, "authority"), col(d, "max_tilt_deg")
+    return dict(n=len(d["vx"]), pass_rate=None if is_sweep(scenario) else 100 * passed(d, max_err).mean(),
+                fell=100 * (d["falls"] > 0).mean(),
+                auth=nanmean(auth), auth_p10=nanpct(auth, 10), auth_p90=nanpct(auth, 90),
+                tilt=nanmean(tilt), tilt_p10=nanpct(tilt, 10), tilt_p90=nanpct(tilt, 90),
                 err=float(d["abs_err"].mean()), err_p10=p10(d["abs_err"]), err_p90=p90(d["abs_err"]),
                 werr=float(d.get("wz_abs_err", np.zeros(1)).mean()),
                 pitch_sd=float(d["pitch_sd_deg"].mean()), pitch_sd_p10=p10(d["pitch_sd_deg"]), pitch_sd_p90=p90(d["pitch_sd_deg"]),
@@ -266,24 +410,30 @@ def all_scenarios(folders: list[str], labels: list[str], out_dir: str, max_err: 
     table, parts = {}, []
     for sc in scenarios:
         runs = [(lab, load(found[lab][sc])) for lab in labels if sc in found[lab]]
-        plot(runs, os.path.join(out_dir, f"{sc}.png"), max_err, trained_from, sc)
-        parts.append(summary(runs, max_err, sc).replace("# make eval summary", "## make eval summary", 1))
+        if is_sweep(sc):
+            plot_sweep(runs, os.path.join(out_dir, f"{sc}.png"), sc)
+            text = summary_sweep(runs, sc)
+        else:
+            plot(runs, os.path.join(out_dir, f"{sc}.png"), max_err, trained_from, sc)
+            text = summary(runs, max_err, sc)
+        parts.append(text.replace("# make eval summary", "## make eval summary", 1))
         table[sc] = {}
         for lab, d in runs:
-            table[sc][lab] = run_metrics(d, max_err)
+            table[sc][lab] = run_metrics(d, max_err, sc)
     overview(table, labels, scenarios, os.path.join(out_dir, "overview.png"), max_err)
     L = [f"# make eval comparison: {', '.join(labels)}", "",
          f"pass = no fall, mean speed error < {max_err:g} m/s and mean turn-rate error < {MAX_WZ_ERR:g} rad/s", "",
-         "| scenario | run | robots | pass | fell | speed error [m/s] | turn error [rad/s] | pitch std [deg] | reversals [1/s] * |",
-         "|---|---|---|---|---|---|---|---|---|"]
+         "| scenario | run | robots | pass | fell | speed error [m/s] | turn error [rad/s] | authority | pitch std [deg] | max tilt [deg] | reversals [1/s] * |",
+         "|---|---|---|---|---|---|---|---|---|---|---|"]
     for sc in scenarios:
         for lab in labels:
             m = table[sc].get(lab)
             if m is None:
-                L.append(f"| {sc} | {lab} | not run | | | | | | |")
+                L.append(f"| {sc} | {lab} | not run | | | | | | | | |")
                 continue
-            L.append(f"| {sc} | {lab} | {m['n']} | {m['pass_rate']:.0f} % | {m['fell']:.0f} % | {m['err']:.3f} | {m['werr']:.3f} | "
-                     f"{m['pitch_sd']:.2f} | {m['flips']:.1f} |")
+            pass_txt = "n/a" if m["pass_rate"] is None else f"{m['pass_rate']:.0f} %"
+            L.append(f"| {sc} | {lab} | {m['n']} | {pass_txt} | {m['fell']:.0f} % | {m['err']:.3f} | {m['werr']:.3f} | "
+                     f"{m['auth']:.2f} | {m['pitch_sd']:.2f} | {m['tilt']:.1f} | {m['flips']:.1f} |")
     L += ["", "\\* velocity drive: from Isaac Lab's torque estimate, not comparable with the torque-driven PID / LQR", "",
           "CSVs used:", ""] + [f"- {lab} / {sc}: `{found[lab][sc]}`" for lab in labels for sc in scenarios if sc in found[lab]]
     L += ["", "# Per scenario", ""] + parts
@@ -304,7 +454,8 @@ def main():
                    help="use the newest eval_*.csv below DIR (e.g. logs/rsl_rl) or in the current folder")
     p.add_argument("--labels", nargs="*", help="one label per CSV / folder (default: the run folder name)")
     p.add_argument("--scenario", default=None,
-                   help="only use CSVs of this scenario (cruise, rough, slope, turn, rider_moving, fast, autopilot) for folders/--latest")
+                   help="only use CSVs of this scenario (cruise, rough, slope, turn, rider_moving, fast, autopilot, sweep, "
+                        "sweep_slope) for folders/--latest")
     p.add_argument("--all-scenarios", action="store_true",
                    help="run folders only: every scenario found -> one figure each + overview.png + summary.md")
     p.add_argument("--compare-dir", default="comparison",
@@ -356,8 +507,12 @@ def main():
         base = os.path.join(out_dir, scenario)
     else:
         base = os.path.splitext(files[0])[0]
-    plot(runs, base + ".png", a.max_speed_error, a.trained_from, scenario)
-    text = summary(runs, a.max_speed_error, scenario)
+    if is_sweep(scenario):
+        plot_sweep(runs, base + ".png", scenario)
+        text = summary_sweep(runs, scenario)
+    else:
+        plot(runs, base + ".png", a.max_speed_error, a.trained_from, scenario)
+        text = summary(runs, a.max_speed_error, scenario)
     with open(base + ".md", "w") as f:
         f.write(text + "\n")
     print(text)
@@ -366,4 +521,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

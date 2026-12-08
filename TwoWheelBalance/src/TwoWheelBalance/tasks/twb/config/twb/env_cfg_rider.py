@@ -3,8 +3,11 @@
 Same terrain, rewards, terminations and commands as TwbEnvCfg. What changes:
   - robot: Genny-like chair + 1.75 m mannequin (assets/tw_balance_rider.py): "rider_legs" fixed on the seat,
     "rider" (head, trunk, arms) on a spring-damper hip joint
-  - the rider leans to drive: lean angle = 0.26 rad per m/s of the speed the rider wants (mdp.rider_body_step).
-    The velocity reward still tracks commands.base_velocity, so it is proportional to the tilt.
+  - the rider leans to drive (mdp.rider_body_step): 20 deg of lean (0.35 rad) asks for 20 km/h (5.55 m/s, the wheel
+    limit), on a curve: 8.5 deg = 1 m/s, 13.5 deg = 2.5 m/s, 17 deg = 4 m/s. The reward tracks the speed the rider
+    expresses with that lean (mdp.track_rider_intent_exp).
+  - shared control, step 2 (demanding rider): how fast riders ask to go in training is set in __post_init__
+    (lin_vel_x); raise it one run at a time. The flat border around the terrain is wide enough for 20 km/h.
   - policy input: usual sensors + joystick (turning rate) + measured lean angle. It is NOT told the forward command.
   - teacher extras (actor and critic): rider mass, balance pitch. Critic only: what the rider wants (velocity command).
 Put this file next to env_cfg.py:  TwoWheelBalance/src/TwoWheelBalance/tasks/twb/config/twb/env_cfg_rider.py
@@ -98,8 +101,10 @@ class RiderEventCfg(EventCfg):
         params={
             "asset_cfg": _hip(),
             "command_name": "base_velocity",
-            "lean_per_speed": 0.26,     # rad per m/s  -> 15 deg at 1 m/s
-            "lean_max": 0.35,           # rad
+            "speed_full": 5.55,         # m/s asked for with the full lean (20 km/h); the old rule 0.26 rad per m/s = 1.35
+            "lean_max": 0.35,           # rad (20 deg), lean at speed_full
+            "lean_shape": 0.5,          # 0.5 = curve: 8.5 deg at 1 m/s, posture changes at standstill ask for ~0 m/s;
+                                        # 1.0 = straight line: 3.6 deg per m/s (for the old rule: 1.0 with speed_full 1.35)
             "lean_tau": (0.25, 0.6),    # s
             "sway": 0.03,               # rad of random body movement that is not a command; try 0.03 later
             "pulse_rate": 0.1,          # sudden posture changes per second (0 = off); listed here so that
@@ -126,6 +131,12 @@ class TwbRiderEnvCfg(TwbEnvCfg):
         self.events.rider_mass.params["mass_start"] = (40.0, 120.0)
         self.curriculum.rider_gate.params["start_kg"] = 40.0
         self.curriculum.rider_gate.params["max_kg"] = 120.0
+        # shared control, step 2: fastest forward speed the riders ask for in training [m/s]. Raise it one run at a
+        # time and compare the evals: 1.0 (as before) -> 2.5 -> 4.0 -> 5.55 (= 20 km/h, wheel limit). Backwards stays 1 m/s.
+        self.commands.base_velocity.ranges.lin_vel_x = (-1.0, 1.0)
+        # the terrain (80 m x 160 m) gets a flat border wide enough that a robot at 20 km/h cannot drive off the world
+        # within one 20 s episode (was 20 m: fine for 1 m/s, but at 2.5 m/s robots could leave the ground and "fall")
+        self.scene.terrain.terrain_generator = self.scene.terrain.terrain_generator.replace(border_width=120.0)
         # first version: the only CoM shift is the rider leaning. Fixed random offsets can be added again later with
         # person_com_offset on body "rider".
         self.events.person_com_offset = None
@@ -138,3 +149,4 @@ class TwbRiderEnvCfg(TwbEnvCfg):
         self.rewards.track_rider_intent = RewTerm(
             func=mdp.track_rider_intent_exp, weight=1.5, params={"std": 0.5, "safe_limit": False}
         )
+

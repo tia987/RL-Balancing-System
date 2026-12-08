@@ -5,8 +5,11 @@ The robot has an extra link "rider" (the person's upper body) on a hip joint tha
 
     hip target = intended lean + slow drift (sway) + sudden posture changes (pulses)
 
- - intended lean = lean_per_speed * wanted speed (clamped to lean_max), reached with a lag lean_tau.
-   lean_per_speed can be a range: every rider then has their own "style" (same lean != same speed).
+ - intended lean = lean_for_speed(wanted speed): lean_max at speed_full (5.55 m/s = 20 km/h, the wheel limit),
+   reached with a lag lean_tau. lean_shape = 0.5 (default) is a curve: more lean per m/s at low speed, so posture
+   changes near standstill ask for almost nothing; lean_shape = 1.0 is a straight line (lean_max / speed_full rad
+   per m/s). The old rule "0.26 rad per m/s" is speed_full = 0.35 / 0.26 = 1.35 m/s with lean_shape = 1.0.
+   speed_full can be a range: every rider then has their own "style" (same lean != same speed).
  - sway   : slow random drift of the posture (Ornstein-Uhlenbeck), NOT a command.
  - pulses : sudden posture changes (looking around, reaching for something) of +-pulse_amp rad for pulse_dur s,
             on average pulse_rate times per second, NOT a command.
@@ -39,6 +42,21 @@ def _range(x) -> tuple[float, float]:
     return (float(x), float(x)) if isinstance(x, (int, float)) else (float(x[0]), float(x[1]))
 
 
+def lean_for_speed(v: torch.Tensor, lean_max: float, speed_full, shape: float) -> torch.Tensor:
+    """Lean [rad] with which the rider asks for speed v [m/s]: lean_max * sign(v) * (|v| / speed_full) ** shape.
+
+    Faster than speed_full is not possible: the lean stays at lean_max. speed_full: number or one value per robot.
+    """
+    x = (v.abs() / speed_full).clamp(max=1.0)
+    return torch.sign(v) * lean_max * x**shape
+
+
+def speed_for_lean(lean: torch.Tensor, lean_max: float, speed_full, shape: float) -> torch.Tensor:
+    """Inverse of lean_for_speed: the speed [m/s] that a lean asks for."""
+    x = (lean.abs() / lean_max).clamp(max=1.0)
+    return torch.sign(lean) * speed_full * x ** (1.0 / shape)
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # The simulated person
 # ----------------------------------------------------------------------------------------------------------------------
@@ -47,8 +65,9 @@ def rider_body_step(
     env_ids: torch.Tensor | None,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot", joint_names="rider_joint"),
     command_name: str = "base_velocity",
-    lean_per_speed: float | tuple[float, float] = 0.26,  # rad of lean per m/s (0.26 -> 15 deg at 1 m/s); range = per rider
-    lean_max: float = 0.35,                              # rad, the rider never aims further than this
+    speed_full: float | tuple[float, float] = 5.55,      # m/s asked for with the full lean (5.55 = 20 km/h); range = per rider
+    lean_max: float = 0.35,                              # rad, the rider never aims further than this (lean at speed_full)
+    lean_shape: float = 0.5,                             # 0.5 = curve (more lean per m/s at low speed), 1.0 = straight line
     lean_tau: tuple[float, float] = (0.25, 0.6),         # s, how quickly the rider changes the lean (random per rider)
     sway: float = 0.0,                                   # rad, slow random drift that is NOT a command (0 = off)
     sway_tau: float = 1.0,                               # s, how slowly that drift changes
@@ -60,11 +79,12 @@ def rider_body_step(
     """Interval event (interval_range_s=(0, 0) -> every policy step, all robots): set the rider's hip-joint target."""
     asset = env.scene[asset_cfg.name]
     n, dev, dt = env.num_envs, env.device, env.step_dt
-    gain_lo, gain_hi = _range(lean_per_speed)
+    full_lo, full_hi = _range(speed_full)
     if not hasattr(env, "rider_lean_target"):
         env.rider_lean_target = torch.zeros(n, device=dev)     # INTENDED lean only [rad]
         env._rider_tau = torch.empty(n, device=dev).uniform_(*lean_tau)
-        env._rider_gain = torch.empty(n, device=dev).uniform_(gain_lo, gain_hi)
+        env._rider_speed_full = torch.empty(n, device=dev).uniform_(full_lo, full_hi)
+        env._rider_lean_max, env._rider_lean_shape = float(lean_max), float(lean_shape)   # for rider_intent_speed
         env._rider_sway = torch.zeros(n, device=dev)
         env._rider_pulse = torch.zeros(n, device=dev)          # current offset from a sudden posture change [rad]
         env._rider_pulse_aim = torch.zeros(n, device=dev)
@@ -81,12 +101,12 @@ def rider_body_step(
         env._rider_pulse[new] = 0.0
         env._rider_pulse_left[new] = 0.0
         env._rider_tau[new] = torch.empty(k, device=dev).uniform_(*lean_tau)
-        env._rider_gain[new] = torch.empty(k, device=dev).uniform_(gain_lo, gain_hi)
+        env._rider_speed_full[new] = torch.empty(k, device=dev).uniform_(full_lo, full_hi)
         env._rider_pulse_next[new] = torch.empty(k, device=dev).exponential_(max(pulse_rate, 1e-6))
 
     # 1) intended lean: towards the lean that belongs to the speed the rider wants, with the rider's own lag
     wanted = env.command_manager.get_command(command_name)[:, 0]
-    aim = (env._rider_gain * wanted).clamp(-lean_max, lean_max)
+    aim = lean_for_speed(wanted, lean_max, env._rider_speed_full, lean_shape)
     env.rider_lean_target += (aim - env.rider_lean_target) * (dt / env._rider_tau).clamp(max=1.0)
     target = env.rider_lean_target
 
@@ -123,7 +143,7 @@ def rider_intent_speed(env, command_name: str = "base_velocity") -> torch.Tensor
     """
     if not hasattr(env, "rider_lean_target"):
         return env.command_manager.get_command(command_name)[:, 0]
-    return env.rider_lean_target / env._rider_gain
+    return speed_for_lean(env.rider_lean_target, env._rider_lean_max, env._rider_speed_full, env._rider_lean_shape)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

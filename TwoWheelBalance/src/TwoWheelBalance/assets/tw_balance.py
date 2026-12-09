@@ -50,14 +50,20 @@ BALANCE_BOT_CFG = ArticulationCfg(
     #     ),
     # },
     actuators={
-        # stiffness = damping = 0  ->  wheels are driven by raw torque commands
+        # Velocity drive: wheel torque = damping * (wheel speed target - wheel speed), limited to effort_limit_sim.
+        # damping = 144 N.m / 18.5 rad/s = 7.8: the full range of speed targets (+-18.5 rad/s: action scale 10 in
+        # env_cfg.py, clip_actions 1.85 in rsl_rl_ppo_cfg.py) maps onto the full range of torque. This is how a DC motor behaves (speed target =
+        # voltage; less torque left the faster it spins; full torque only at standstill).
+        # Was 80: full torque at a speed error of only 1.8 rad/s (0.18 action units), so normal exploration noise
+        # (std 0.5 = 5 rad/s) kept the motors saturated and the policies learned to switch between +144 and -144 N.m.
+        # The PID and LQR tasks set damping to 0 for themselves (pure torque drive) and are not affected.
         "wheels": ImplicitActuatorCfg(
             joint_names_expr=[".*_wheel_joint"],
             effort_limit_sim=144.0, # 6 N·m motor × 24 gear ratio (use ~125 to include gearbox losses)
             velocity_limit_sim=18.5, # 20 km/h / 0.3 m
             stiffness=0.0,
-            damping=80.0,
+            damping=7.8,
         ),
     },
 )
-"""Two-wheeled balancing robot (torque-controlled wheels)."""
+"""Two-wheeled balancing robot (wheels on a soft velocity drive)."""

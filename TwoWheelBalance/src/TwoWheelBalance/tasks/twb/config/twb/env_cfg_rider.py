@@ -147,6 +147,6 @@ class TwbRiderEnvCfg(TwbEnvCfg):
         # Remove track linear velocity and substitute with rider's intention
         self.rewards.track_lin_vel_xy_exp = None
         self.rewards.track_rider_intent = RewTerm(
-            func=mdp.track_rider_intent_exp, weight=1.5, params={"std": 0.5, "safe_limit": False}
+            func=mdp.track_rider_intent_exp, weight=1.5, params={"std": 0.25, "safe_limit": False}
         )
 

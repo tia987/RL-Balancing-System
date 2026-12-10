@@ -40,6 +40,21 @@ gym.register(
     },
 )
 
+# Shared control: the Rider task + an autopilot. Lean and handlebar are fused with the autopilot's trajectory, how much
+# they count is a dial the policy is given (see env_cfg_shared.py, mdp/shared_control.py)
+gym.register(
+    id="Twowheelbalance-Twb-Shared",
+    entry_point="TwoWheelBalance.tasks.twb.twb_env:TwbEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.env_cfg_shared:TwbSharedEnvCfg",
+        "default_agent": "rsl_rl",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_rider_cfg:PPORunnerRiderCfg",
+        "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_rider_cfg:DistillationRunnerRiderCfg",
+        "rsl_rl_distillation_gru_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_rider_cfg:DistillationRunnerRiderGruCfg",
+    },
+)
+
 # PID baseline: same chair + rider body as Twb-Rider, wheels driven by a PID that is given the velocity command
 # (the rider's intention) directly. The runner config is only needed so that `isaaclab play` can load a
 # (dummy) checkpoint; the PID ignores the network's output.
@@ -67,3 +82,4 @@ gym.register(
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_rider_cfg:PPORunnerRiderCfg",
     },
 )
+

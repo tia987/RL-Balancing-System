@@ -35,15 +35,25 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 #   autopilot     flat ground, the autopilot's fixed speed profile, same for every robot: 1 m/s (6 s), slow zone
 #                 0.4 m/s (5 s), stop (4 s), 1.2 m/s; ramps 0.8 m/s^2 up / 1.2 m/s^2 down (mdp/autopilot.py)
 #   sweep         shared control: every robot asks for ONE speed between 0 and SWEEP_VMAX (default 5.55 m/s = 20 km/h,
-#                 the wheel limit) on flat ground, on purpose also speeds that are not safe. Shows how much the chair
+#                 the Genny's top speed) on flat ground, on purpose also speeds that are not safe. Shows how much the chair
 #                 does what the rider asks (authority) against how fast they ask and how heavy they are. The first
 #                 SWEEP_WARMUP seconds (speeding up) are not counted, falls always are. "pass" does not apply here.
 #   sweep_slope   the same across pyramid slopes, difficulty DIFF
+#                 (in both sweeps a robot that falls restarts with the SAME speed, so falls are counted against the
+#                  speed that caused them)
+# Only for TASK=Twowheelbalance-Twb-Shared (autopilot + rider, mdp/shared_control.py). All three: flat ground, the
+# autopilot drives its base trajectory (straight, left curve, right curve, slow zone) and the rider adds deviations
+# (faster, slower, more left, more right, faster in the slow zone); both profiles are in env_cfg_shared.py. Besides
+# the usual CSV and plot they write trace_<scenario>_<date>.csv/.png: commanded vs reached speed and turning rate.
+#   shared         lean and handlebar count fully (authority 1 / 1): the rider's deviations should be followed
+#   shared_nolean  the lean is switched off (authority 0 / 1): handlebar + autopilot, the lean is a disturbance
+#   shared_auto    autopilot only (authority 0 / 0): everything the rider does is a disturbance
+# Every other scenario runs on the Shared task without autopilot and with authority 1 / 1, i.e. as on the Rider task.
 # EVAL_WARMUP = seconds after a reset / command change that are not measured (0 = measure everything)
 # Each robot keeps ONE rider mass for the whole evaluation (rider_mass event in startup mode): a robot that falls
 # restarts with the same rider, so falls are counted against the right rider mass.
 EVAL_SCENARIO ?= cruise
-EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast autopilot sweep sweep_slope
+EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast autopilot sweep sweep_slope $(if $(IS_SHARED),shared shared_nolean shared_auto,)
 EVAL_WARMUP ?= 0
 # EVAL_STEPS = policy steps measured per scenario (60 per second, 1100 = 18 s). make eval records NO video and
 # renders nothing: the run stops by itself after EVAL_STEPS (twb_env.py), then the CSV is plotted.
@@ -84,7 +94,7 @@ ifeq ($(EVAL_SCENARIO),fast)
 EV_VX = $(FAST_VX)
 endif
 # sweep: speeds spread over the robots, each keeps its speed for the whole episode (no resampling after 10 s)
-EV_SWEEP = 'env.commands.base_velocity.resampling_time_range=[1000.0,1000.0]'
+EV_SWEEP = 'env.commands.base_velocity.resampling_time_range=[1000.0,1000.0]' env.commands.base_velocity.keep_on_reset=True
 ifeq ($(EVAL_SCENARIO),sweep)
 EV_VMIN = 0.0
 EV_VX = $(SWEEP_VMAX)
@@ -99,7 +109,24 @@ EV_TERRAIN = slope
 EV_DIFF = $(DIFF)
 EV_EXTRA = $(EV_SWEEP)
 endif
-# shared control (rider tasks Twb-Rider / Twb-PID / Twb-LQR):
+# Twb-Shared: is there an autopilot (share of the robots), how much do lean (V) and handlebar (W) count
+IS_SHARED = $(findstring -Shared,$(TASK))
+EV_AUTO = 0.0
+EV_AUTH_V = 1.0
+EV_AUTH_W = 1.0
+ifneq ($(filter shared shared_nolean shared_auto,$(EVAL_SCENARIO)),)
+EV_AUTO = 1.0
+EV_EXTRA = env.commands.autopilot.mode=profile env.commands.base_velocity.mode=deviation
+endif
+ifeq ($(EVAL_SCENARIO),shared_nolean)
+EV_AUTH_V = 0.0
+endif
+ifeq ($(EVAL_SCENARIO),shared_auto)
+EV_AUTH_V = 0.0
+EV_AUTH_W = 0.0
+endif
+EV_SHARED = $(if $(IS_SHARED),env.commands.reference.p_autopilot=$(EV_AUTO) 'env.commands.reference.authority_v=[$(EV_AUTH_V)$(COMMA)$(EV_AUTH_V)]' 'env.commands.reference.authority_w=[$(EV_AUTH_W)$(COMMA)$(EV_AUTH_W)]' env.commands.base_velocity.p_straight=0.0,)
+# shared control (rider tasks Twb-Rider / Twb-Shared / Twb-PID / Twb-LQR):
 #   TRAIN_VMAX = fastest forward speed the riders ask for in training [m/s] (default: env_cfg_rider.py, 1.0);
 #                step 2 raises it one run at a time: 2.5 -> 4.0 -> 5.55 (= 20 km/h)
 #   RUN_NAME   = suffix of the run folder, e.g. RUN_NAME=v2.5 -> logs/rsl_rl/twb/<date>_v2.5
@@ -108,7 +135,7 @@ endif
 TRAIN_VMAX ?=
 RUN_NAME ?=
 LEAN_RULE ?=
-IS_RIDER = $(strip $(foreach t,-Rider -PID -LQR,$(findstring $(t),$(TASK))))
+IS_RIDER = $(strip $(foreach t,-Rider -Shared -PID -LQR,$(findstring $(t),$(TASK))))
 EV_RIDER = $(if $(IS_RIDER),env.events.rider_body.params.sway=$(EV_SWAY) env.events.rider_body.params.pulse_rate=$(EV_PULSE) env.events.rider_body.params.pulse_amp=0.1,)
 EV_LEAN = $(if $(filter old,$(LEAN_RULE)),env.events.rider_body.params.speed_full=1.34615 env.events.rider_body.params.lean_shape=1.0,)
 COMMA := ,
@@ -149,21 +176,21 @@ video_arrow: ## Add indication arrows to recording
 		'env.commands.base_velocity.ranges.lin_vel_x=[1.0,1.0]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]'  env.observations.policy.enable_corruption=False \
 	  'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EV_LEAN) $(EXTRA)
 
-video_terrain: ## Make video for specific terrains 
+video_terrain: ## Make video for specific terrains (Twb-Shared: EVAL_SCENARIO=shared|shared_nolean|shared_auto films that scenario)
 	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.debug_vis=False env.commands.base_velocity.heading_command=False  env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[1.0,1.0]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]' env.observations.policy.enable_corruption=False \
-		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EV_LEAN) $(EXTRA) \
+		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EV_LEAN) $(if $(IS_SHARED),$(EV_SHARED) $(EV_EXTRA),) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope, Twb-Shared also shared|shared_nolean|shared_auto): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
 	@date "+[make eval] $(EVAL_SCENARIO): start Isaac Sim %H:%M:%S"
 	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EV_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --viz none --num_envs 256 physics=isaacsim_physx \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VMIN),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.events.rider_mass.mode=startup env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \
 		env.curriculum.terrain_levels=null 'env.scene.terrain.terrain_generator.difficulty_range=[$(EV_DIFF),$(EV_DIFF)]' \
-		$(foreach t,$(filter-out $(EV_TERRAIN),$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EV_RIDER) $(EV_EXTRA) $(EV_LEAN) $(EXTRA)
+		$(foreach t,$(filter-out $(EV_TERRAIN),$(ALL_TERRAINS)),env.scene.terrain.terrain_generator.sub_terrains.$(t).proportion=0.0) $(EV_RIDER) $(EV_SHARED) $(EV_EXTRA) $(EV_LEAN) $(EXTRA)
 	@date "+[make eval] $(EVAL_SCENARIO): Isaac Sim closed %H:%M:%S"
 	$(PYTHON) $(PLOT_EVAL) --latest $(if $(CHECKPOINT),$(dir $(CHECKPOINT)),logs/rsl_rl) --scenario $(EVAL_SCENARIO) $(if $(TRAINED_KG),--trained-from $(TRAINED_KG),)
 
@@ -190,6 +217,3 @@ tensorboard:	## Start forwarded tensorboard live
 
 logs: ## Save logs on pc lab
 	scp -r logs/rsl_rl/twb/ mlucca@129.132.39.222:./RL-Balancing-System/logs/
-
-
-

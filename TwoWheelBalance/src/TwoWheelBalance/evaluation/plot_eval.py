@@ -357,71 +357,103 @@ def trace_of(eval_csv: str) -> str | None:
     return path if name.startswith("eval_") and os.path.isfile(path) else None
 
 
-def load_trace(path: str) -> dict[str, np.ndarray]:
-    data = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float))
-    return {name: np.asarray(data[name], dtype=float) for name in data.dtype.names}
+def load_trace(path: str) -> tuple[list[str], list[dict[str, np.ndarray]]]:
+    """(track names, one dict of columns per track). Old traces without tracks: one unnamed track."""
+    with open(path) as f:
+        first = f.readline()
+    names = first.split(":", 1)[1].strip().split("|") if first.startswith("# tracks:") else None
+    data = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float, skip_header=1 if names else 0))
+    cols = {name: np.asarray(data[name], dtype=float) for name in data.dtype.names}
+    if "track" not in cols:
+        return [""], [cols]
+    ids = cols["track"].astype(int)
+    names = names or [f"track {k + 1}" for k in range(ids.max() + 1)]
+    return names, [{c: v[ids == k] for c, v in cols.items()} for k in range(len(names))]
 
 
 def followed(t: dict, k: str) -> float:
     """Share of the rider's deviations the chair did: least-squares slope of (reached - autopilot) on (rider's part)."""
     dev, got = t[f"{k}_rider"], t[k] - t[f"{k}_autopilot"]
     den = float(np.sum(dev**2))
-    return float(np.sum(dev * got) / den) if den > 1e-3 else float("nan")
+    return float(np.sum(dev * got) / den) if den > 1e-2 else float("nan")
 
 
 def trace_numbers(t: dict) -> dict:
+    if len(t["t"]) == 0:
+        return dict(a_v=np.nan, a_w=np.nan, err_v=np.nan, err_w=np.nan, follow_v=np.nan, follow_w=np.nan, robots=0, fell=0)
     return dict(a_v=float(t["authority_v"].mean()), a_w=float(t["authority_w"].mean()),
                 err_v=float(np.abs(t["v_ref"] - t["v"]).mean()), err_w=float(np.abs(t["w_ref"] - t["w"]).mean()),
                 follow_v=followed(t, "v"), follow_w=followed(t, "w"),
                 robots=int(t["robots"][0]), fell=int(t["robots"][0] - t["robots"][-1]))
 
 
-def plot_trace(runs: list[tuple[str, dict]], out_png: str, scenario: str):
-    """Two panels over time: forward speed and turning rate. Reference and inputs from the first run, reached per run."""
-    fig, axes = plt.subplots(2, 1, figsize=(12, 7.2), sharex=True, constrained_layout=True)
-    ref = runs[0][1]
-    for ax, k, unit, name in ((axes[0], "v", "m/s", "forward speed"), (axes[1], "w", "rad/s", "turning rate")):
-        # light bands where the rider adds something
-        on = np.abs(ref[f"{k}_rider"]) > 0.02
-        edges = np.flatnonzero(np.diff(np.concatenate([[0], on.astype(int), [0]])))
-        for a, b in zip(edges[::2], edges[1::2]):
-            ax.axvspan(ref["t"][a], ref["t"][b - 1], color="#d66e1e", alpha=0.08, lw=0)
-        ax.plot(ref["t"], ref[f"{k}_autopilot"], color="0.55", ls="--", lw=1.4, label="autopilot wants")
-        ax.plot(ref["t"], ref[f"{k}_ref"], color="black", lw=1.4, label="reference (what the chair should do)")
-        ax.plot(ref["t"], ref[f"{k}_autopilot"] + ref[f"{k}_rider"], color="#d66e1e", ls=":", lw=2.0,
-                label="autopilot + what the rider adds")
-        for i, (label, t) in enumerate(runs):
-            c = COLORS[i % len(COLORS)]
-            if len(runs) == 1:
-                ax.fill_between(t["t"], t[f"{k}_p10"], t[f"{k}_p90"], color=c, alpha=0.18, lw=0, label="80 % of the robots")
-            ax.plot(t["t"], t[k], color=c, lw=2.0, label="reached (mean)" if len(runs) == 1 else f"reached, {label}")
-        ax.axhline(0.0, color="0.8", lw=0.8, zorder=0)
-        ax.set_ylabel(f"{name} [{unit}]")
-        ax.grid(alpha=0.25)
-    axes[0].legend(fontsize=8.5, ncol=3, loc="upper center", bbox_to_anchor=(0.5, 1.17), frameon=False)
-    axes[1].set_xlabel("time since the start [s]   (shaded: the rider adds something)")
-    parts = []
-    for label, t in runs:
-        m = trace_numbers(t)
-        fol = ", ".join(f"{n} deviations followed {m[f]:.2f}" for n, f in (("speed", "follow_v"), ("turning", "follow_w")) if np.isfinite(m[f]))
-        parts.append(f"{label + ': ' if len(runs) > 1 else ''}lean counts {m['a_v']:.1f}, handlebar counts {m['a_w']:.1f}; "
-                     f"error to the reference {m['err_v']:.2f} m/s, {m['err_w']:.2f} rad/s; {fol + '; ' if fol else ''}"
-                     f"{m['fell']} of {m['robots']} robots fell")
-    fig.suptitle(f"make eval, scenario {scenario}: autopilot + rider, commanded vs reached\n" + "\n".join(parts), fontsize=10.5)
-    fig.savefig(out_png, dpi=130)
+def _f(x: float) -> str:
+    return "-" if not np.isfinite(x) else f"{x:.2f}"
+
+
+def plot_trace(runs: list[tuple[str, tuple]], out_png: str, scenario: str):
+    """One column per track, rows: forward speed and turning rate over time. Inputs and reference from the first run,
+    reached per run."""
+    names, ref_tracks = runs[0][1]
+    n_tr = len(names)
+    fig, axes = plt.subplots(2, n_tr, figsize=(4.6 * n_tr + 1.5, 7.6), sharex=True, sharey="row", constrained_layout=True,
+                             squeeze=False)
+    for j in range(n_tr):
+        ref = ref_tracks[j]
+        if len(ref["t"]) == 0:
+            continue
+        for row, (k, unit, name) in enumerate((("v", "m/s", "forward speed"), ("w", "rad/s", "turning rate"))):
+            ax = axes[row, j]
+            on = np.abs(ref[f"{k}_rider"]) > 0.02         # light bands where the rider adds something
+            edges = np.flatnonzero(np.diff(np.concatenate([[0], on.astype(int), [0]])))
+            for a, b in zip(edges[::2], edges[1::2]):
+                ax.axvspan(ref["t"][a], ref["t"][b - 1], color="#d66e1e", alpha=0.08, lw=0)
+            ax.plot(ref["t"], ref[f"{k}_autopilot"], color="0.55", ls="--", lw=1.4, label="autopilot wants")
+            ax.plot(ref["t"], ref[f"{k}_ref"], color="black", lw=1.4, label="reference (what the chair should do)")
+            ax.plot(ref["t"], ref[f"{k}_autopilot"] + ref[f"{k}_rider"], color="#d66e1e", ls=":", lw=2.0,
+                    label="autopilot + what the rider adds")
+            for i, (label, (_, tracks)) in enumerate(runs):
+                t, c = tracks[j], COLORS[i % len(COLORS)]
+                if len(t["t"]) == 0:
+                    continue
+                if len(runs) == 1:
+                    ax.fill_between(t["t"], t[f"{k}_p10"], t[f"{k}_p90"], color=c, alpha=0.18, lw=0, label="80 % of the robots")
+                ax.plot(t["t"], t[k], color=c, lw=2.0, label="reached (mean)" if len(runs) == 1 else f"reached, {label}")
+            ax.axhline(0.0, color="0.8", lw=0.8, zorder=0)
+            ax.grid(alpha=0.25)
+            if j == 0:
+                ax.set_ylabel(f"{name} [{unit}]")
+        lines = []
+        for label, (_, tracks) in runs:
+            m = trace_numbers(tracks[j])
+            lines.append(f"{label + ': ' if len(runs) > 1 else ''}followed {_f(m['follow_v'])} / {_f(m['follow_w'])}, "
+                         f"error {_f(m['err_v'])} / {_f(m['err_w'])}, fell {m['fell']}/{m['robots']}")
+        axes[0, j].set_title((names[j] or "") + "\n" + "\n".join(lines), fontsize=9.5)
+        axes[1, j].set_xlabel("time since the start [s]")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=8.5, ncol=6, loc="lower center", bbox_to_anchor=(0.5, -0.045), frameon=False)
+    m0 = trace_numbers(next((t for t in ref_tracks if len(t["t"])), ref_tracks[0]))
+    fig.suptitle(f"make eval, scenario {scenario}: autopilot + rider, commanded vs reached   "
+                 f"(lean counts {_f(m0['a_v'])}, handlebar counts {_f(m0['a_w'])})\n"
+                 "per track: deviations followed speed / turning (1 = all of the rider's deviation was driven, 0 = none), "
+                 "mean error to the reference [m/s] / [rad/s], robots fallen; shaded = the rider adds something",
+                 fontsize=10.5)
+    fig.savefig(out_png, dpi=120, bbox_inches="tight")
     plt.close(fig)
 
 
-def summary_trace(runs: list[tuple[str, dict]], scenario: str) -> str:
+def summary_trace(runs: list[tuple[str, tuple]], scenario: str) -> str:
     L = ["", f"## autopilot + rider over time, scenario {scenario}", "",
-         "followed = share of the rider's deviations from the autopilot that the chair did (1 = all, 0 = none); "
-         "counts = how much they were supposed to count (authority). Means over the robots that did not fall.", "",
-         "| run | lean counts | speed deviations followed | handlebar counts | turning deviations followed | "
-         "error to reference [m/s] | [rad/s] | fell |", "|---|---|---|---|---|---|---|---|"]
-    for label, t in runs:
-        m = trace_numbers(t)
-        L.append(f"| {label} | {m['a_v']:.2f} | {m['follow_v']:.2f} | {m['a_w']:.2f} | {m['follow_w']:.2f} | "
-                 f"{m['err_v']:.3f} | {m['err_w']:.3f} | {m['fell']} of {m['robots']} |")
+         "followed = share of the rider's deviations from the autopilot that the chair did (1 = all, 0 = none, - = the "
+         "rider adds nothing on this track); counts = how much they were supposed to count (authority). Means over the "
+         "robots that did not fall.", "",
+         "| run | track | lean counts | speed deviations followed | handlebar counts | turning deviations followed | "
+         "error to reference [m/s] | [rad/s] | fell |", "|---|---|---|---|---|---|---|---|---|"]
+    for label, (names, tracks) in runs:
+        for name, t in zip(names, tracks):
+            m = trace_numbers(t)
+            L.append(f"| {label} | {name} | {_f(m['a_v'])} | {_f(m['follow_v'])} | {_f(m['a_w'])} | {_f(m['follow_w'])} | "
+                     f"{_f(m['err_v'])} | {_f(m['err_w'])} | {m['fell']} of {m['robots']} |")
     return "\n".join(L)
 
 

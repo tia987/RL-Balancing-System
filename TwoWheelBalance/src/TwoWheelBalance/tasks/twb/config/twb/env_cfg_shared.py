@@ -12,7 +12,9 @@ logic is in mdp/shared_control.py, the cases of the meeting are listed there.
 
 What changes against the Rider task, and nothing else:
   - commands   + autopilot, + reference. The rider's turning rate is drawn directly (no heading control: with it the
-                 simulated rider would steer back against every curve of the autopilot).
+                 simulated rider would steer back against every curve of the autopilot). With an autopilot the rider
+                 deviates from it now and then instead of asking for any speed; without one, the rider always has
+                 full say (mdp/shared_control.py).
   - policy     + what the autopilot wants (2 values) + the authority (2 values). It still reads the rider's speed
                  wish from the lean and is still not told the reference. Critic only: + the reference.
   - reward     the two tracking terms follow the reference instead of the rider alone (same weights, same widths).
@@ -22,6 +24,8 @@ Rider task can be run on this task and means the same.
 
 Put this file next to env_cfg_rider.py:  TwoWheelBalance/src/TwoWheelBalance/tasks/twb/config/twb/env_cfg_shared.py
 """
+import math
+
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.utils import configclass
@@ -33,27 +37,50 @@ from .env_cfg_rider import RiderObservationsCfg, TwbRiderEnvCfg
 
 # Fastest speed the reference asks for [m/s], and fastest speed the riders ask for in training. Change it HERE (not
 # with TRAIN_VMAX), so that training and make eval use the same limit.
-V_MAX = 5.5
+V_MAX = 2.5
 
-# make eval EVAL_SCENARIO=shared / shared_nolean / shared_auto: the same 18 s for every robot.
-# Autopilot's base trajectory, (duration [s], speed [m/s], turning [rad/s]):
-AUTOPILOT_PROFILE = (
-    (6.0, 1.0, 0.0),      # straight
-    (4.0, 1.0, 0.4),      # curve to the left
-    (4.0, 1.0, -0.4),     # curve to the right
-    (4.0, 0.5, 0.0),      # slow zone
-)
-# What the rider adds on top, (duration [s], extra speed [m/s], extra turning [rad/s]):
-RIDER_DEVIATION = (
-    (1.0, 0.0, 0.0),
-    (2.5, 0.5, 0.0),      # faster on the straight
-    (2.5, -0.5, 0.0),     # slower on the straight
-    (2.0, 0.0, 0.0),      # the autopilot's left curve alone
-    (2.0, 0.0, 0.3),      # more to the left
-    (2.0, 0.0, 0.0),      # the autopilot's right curve alone
-    (2.0, 0.0, -0.3),     # more to the right
-    (1.0, 0.0, 0.0),
-    (3.0, 0.6, 0.0),      # faster in the autopilot's slow zone (the two disagree)
+# ----------------------------------------------------------------------------------------------------------------------
+# make eval EVAL_SCENARIO=shared / shared_nolean / shared_auto: four fixed tracks of 18 s, driven in the SAME run
+# (robot i follows track i mod 4, so 64 of the 256 robots per track). Fixed on purpose: every robot of a track gets the
+# same inputs, so the mean commanded-vs-reached curve means something, and two runs can be compared track by track.
+# Each track: (name, autopilot segments, rider segments); a segment is (duration [s], speed [m/s], turning [rad/s]).
+# Order matters for the video only: the camera follows the LAST of the 32 robots, i.e. the last track ("curves").
+# The rider's segments are what the rider ADDS to the autopilot (0 = agrees). Speeds stay inside the training range.
+# Training does not use these: there both parties are random (autopilot: driving events, rider: mdp/shared_control.py).
+# ----------------------------------------------------------------------------------------------------------------------
+def slalom(seconds: float, speed: float, amplitude: float, period: float, step: float = 0.1) -> tuple:
+    """Autopilot segments of a slalom: constant speed, turning rate amplitude * sin(2 pi t / period), in steps of 0.1 s."""
+    return tuple((step, speed, round(amplitude * math.sin(2.0 * math.pi * (k + 0.5) * step / period), 3))
+                 for k in range(round(seconds / step)))
+
+
+TRACKS = (
+    ("rider agrees",                            # the rider adds nothing: the same in all three scenarios
+     ((4.0, 0.6, 0.0), (5.0, 1.5, 0.0), (4.0, 1.5, 0.3), (5.0, 0.8, -0.3)),
+     ((18.0, 0.0, 0.0),)),
+    ("slalom",                                  # 1.2 m/s, weaving left and right every 6 s
+     ((2.0, 1.2, 0.0),) + slalom(16.0, 1.2, 0.5, 6.0),
+     ((8.0, 0.0, 0.0),
+      (3.0, 0.5, 0.0),                          # faster through the slalom
+      (2.0, 0.0, 0.0),
+      (3.0, 0.0, 0.3),                          # pulls to the left while weaving
+      (2.0, 0.0, 0.0))),
+    ("stop and go",                             # drive, stop, drive, stop
+     ((5.0, 1.2, 0.0), (4.0, 0.0, 0.0), (5.0, 1.0, 0.0), (4.0, 0.0, 0.0)),
+     ((6.0, 0.0, 0.0),
+      (3.0, 0.6, 0.0),                          # wants to keep going while the autopilot stands
+      (2.0, 0.0, 0.0),
+      (2.5, -0.8, 0.0),                         # wants to stop before the autopilot does
+      (4.5, 0.0, 0.0))),
+    ("curves",                                  # straight, left curve, right curve, slow zone
+     ((6.0, 1.0, 0.0), (4.0, 1.0, 0.4), (4.0, 1.0, -0.4), (4.0, 0.5, 0.0)),
+     ((1.0, 0.0, 0.0),
+      (2.5, 0.5, 0.0),                          # faster on the straight
+      (2.5, -0.5, 0.0),                         # slower on the straight
+      (2.0, 0.0, 0.0), (2.0, 0.0, 0.3),         # the left curve alone, then more to the left
+      (2.0, 0.0, 0.0), (2.0, 0.0, -0.3),        # the right curve alone, then more to the right
+      (1.0, 0.0, 0.0),
+      (3.0, 0.6, 0.0))),                        # faster in the slow zone: rider and autopilot disagree
 )
 
 
@@ -72,7 +99,8 @@ class SharedCommandsCfg(CommandsCfg):
         free_speed=(0.6, 1.5),
         slow_speed=(0.2, 0.6),
         ranges=mdp.UniformVelocityCommandCfg.Ranges(lin_vel_x=(0.0, 0.0), lin_vel_y=(0.0, 0.0), ang_vel_z=(-0.5, 0.5)),
-        profile=AUTOPILOT_PROFILE,
+        profile=tuple(track[1] for track in TRACKS),      # make eval only (mode profile)
+        track_names=tuple(track[0] for track in TRACKS),
     )
     reference = mdp.SharedReferenceCommandCfg(v_limits=(-1.0, V_MAX))
 
@@ -108,7 +136,8 @@ class TwbSharedEnvCfg(TwbRiderEnvCfg):
         rider.ranges.lin_vel_x = (-1.0, V_MAX)
         rider.heading_command = False
         rider.p_straight = 0.5
-        rider.deviation = RIDER_DEVIATION
+        rider.ranges.heading = None                       # no heading control (silences Isaac Lab's warning)
+        rider.deviation = tuple(track[2] for track in TRACKS)      # make eval only (mode deviation)
         # reward: track the shared reference. Same weights and widths as the Rider task (speed: std 0.25 as in the
         # run of 9 Dec; turning: unchanged)
         self.rewards.track_rider_intent = None
@@ -119,4 +148,3 @@ class TwbSharedEnvCfg(TwbRiderEnvCfg):
         # curricula: a robot that correctly stands still because its rider has no say must not count as a failure
         self.curriculum.terrain_levels.params = {"command_name": "reference"}
         self.curriculum.rider_gate.params["command_name"] = "reference"
-

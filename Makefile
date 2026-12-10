@@ -23,13 +23,13 @@ COMPARE_DIR ?= comparison
 RUNS ?=
 PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 # make eval scenarios (EVAL_SCENARIO=...): each writes eval_<scenario>_<date>.csv + plots into the run folder
-#   cruise        straight at CMD_VX on flat ground (the old make eval)
+#   flat        straight at CMD_VX on flat ground (the old make eval)
 #   rough         straight at CMD_VX on random rough ground, difficulty DIFF (1.0 = up to 3 cm bumps)
 #   slope         straight at CMD_VX across pyramid slopes, difficulty DIFF (1.0 = 20 %)
 #   turn          CMD_VX forward + EVAL_WZ rad/s turning, flat ground
 #   (in every scenario except rider_moving the rider sits still: no drift, no posture changes, whatever
 #    env_cfg_rider.py uses for training, so that the scenarios mean the same for every run)
-#   rider_moving  like cruise, but the rider's upper body drifts and makes sudden posture changes that are NOT
+#   rider_moving  like flat, but the rider's upper body drifts and makes sudden posture changes that are NOT
 #                 commands (rider tasks only: Twb-Rider, Twb-PID)
 #   fast          straight at FAST_VX on flat ground, close to what the motors can do
 #   autopilot     flat ground, the autopilot's fixed speed profile, same for every robot: 1 m/s (6 s), slow zone
@@ -42,9 +42,10 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 #                 (in both sweeps a robot that falls restarts with the SAME speed, so falls are counted against the
 #                  speed that caused them)
 # Only for TASK=Twowheelbalance-Twb-Shared (autopilot + rider, mdp/shared_control.py). All three: flat ground, the
-# autopilot drives its base trajectory (straight, left curve, right curve, slow zone) and the rider adds deviations
-# (faster, slower, more left, more right, faster in the slow zone); both profiles are in env_cfg_shared.py. Besides
-# the usual CSV and plot they write trace_<scenario>_<date>.csv/.png: commanded vs reached speed and turning rate.
+# robots are split over four fixed tracks (rider agrees, slalom, stop and go, curves; TRACKS in env_cfg_shared.py):
+# the autopilot drives the track and the rider adds deviations (faster, slower, more left, more right, disagreeing).
+# Besides the usual CSV and plot they write trace_<scenario>_<date>.csv/.png: commanded vs reached speed and turning
+# rate over time, one column per track.
 #   shared         lean and handlebar count fully (authority 1 / 1): the rider's deviations should be followed
 #   shared_nolean  the lean is switched off (authority 0 / 1): handlebar + autopilot, the lean is a disturbance
 #   shared_auto    autopilot only (authority 0 / 0): everything the rider does is a disturbance
@@ -52,8 +53,8 @@ PLOT_EVAL = TwoWheelBalance/src/TwoWheelBalance/evaluation/plot_eval.py
 # EVAL_WARMUP = seconds after a reset / command change that are not measured (0 = measure everything)
 # Each robot keeps ONE rider mass for the whole evaluation (rider_mass event in startup mode): a robot that falls
 # restarts with the same rider, so falls are counted against the right rider mass.
-EVAL_SCENARIO ?= cruise
-EVAL_SCENARIOS ?= cruise rough slope turn rider_moving fast autopilot sweep sweep_slope $(if $(IS_SHARED),shared shared_nolean shared_auto,)
+EVAL_SCENARIO ?= flat
+EVAL_SCENARIOS ?= flat rough slope turn rider_moving fast autopilot sweep sweep_slope $(if $(IS_SHARED),shared shared_nolean shared_auto,)
 EVAL_WARMUP ?= 0
 # EVAL_STEPS = policy steps measured per scenario (60 per second, 1100 = 18 s). make eval records NO video and
 # renders nothing: the run stops by itself after EVAL_STEPS (twb_env.py), then the CSV is plotted.
@@ -134,6 +135,7 @@ EV_SHARED = $(if $(IS_SHARED),env.commands.reference.p_autopilot=$(EV_AUTO) 'env
 #                trained with it (e.g. 5_RL), or to train with it. Default: the curve in env_cfg_rider.py (20 deg = 20 km/h)
 TRAIN_VMAX ?=
 RUN_NAME ?=
+# (--standalone below: torchrun picks a free port, so two jobs that land on the same node do not collide)
 LEAN_RULE ?=
 IS_RIDER = $(strip $(foreach t,-Rider -Shared -PID -LQR,$(findstring $(t),$(TASK))))
 EV_RIDER = $(if $(IS_RIDER),env.events.rider_body.params.sway=$(EV_SWAY) env.events.rider_body.params.pulse_rate=$(EV_PULSE) env.events.rider_body.params.pulse_amp=0.1,)
@@ -164,7 +166,7 @@ train_video:  ## Train and record a video
 	HEADLESS=1 ENABLE_CAMERAS=1 isaaclab train --rl_library rsl_rl --task $(TASK) --viz kit --num_envs $(NUM_ENVS) physics=isaacsim_physx --video --video_length 1000 --video_interval 2000
 
 train_multi:  ## Train on several GPUs of one node (rider tasks: TRAIN_VMAX=..., RUN_NAME=..., LEAN_RULE=old)
-	python -m torch.distributed.run --nnodes=1 --nproc_per_node $(NUM_GPUS) --local_ranks_filter 0 --no-python \
+	python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node $(NUM_GPUS) --local_ranks_filter 0 --no-python \
 		isaaclab train --rl_library rsl_rl --task $(TASK) --viz none --num_envs $(NUM_ENVS) --max_iterations $(ITERATIONS) physics=$(PHYSICS) --distributed $(TRAIN_OPTS)
 
 play_video:  ## Play and record a video
@@ -183,7 +185,7 @@ video_terrain: ## Make video for specific terrains (Twb-Shared: EVAL_SCENARIO=sh
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EV_LEAN) $(if $(IS_SHARED),$(EV_SHARED) $(EV_EXTRA),) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=cruise|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope, Twb-Shared also shared|shared_nolean|shared_auto): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=flat|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope, Twb-Shared also shared|shared_nolean|shared_auto): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
 	@date "+[make eval] $(EVAL_SCENARIO): start Isaac Sim %H:%M:%S"
 	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EV_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --viz none --num_envs 256 physics=isaacsim_physx \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \

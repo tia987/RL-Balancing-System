@@ -6,12 +6,15 @@ A drop-in replacement for Isaac Lab's UniformVelocityCommand, with four modes:
   mode="random"     an autopilot speed profile for training: a sequence of driving events, each held for
                     resampling_time_range seconds -- free driving (free_speed), a slow zone (slow_speed) or a stop --
                     with smooth ramps between them (accel_max when speeding up, decel_max when slowing down)
-  mode="profile"    the same fixed profile for every robot, timed from the start of its episode, e.g. for
+  mode="profile"    a fixed profile, timed from the start of each robot's episode, e.g. for
                     `make eval EVAL_SCENARIO=autopilot`: (duration [s], speed [m/s]) or
                     (duration [s], speed [m/s], turning [rad/s]) segments, the speed ramped like above;
-                    after the last segment the last values are held
+                    after the last segment the last values are held.
+                    `profile` can also hold SEVERAL such profiles ("tracks"): robot i then follows track i mod K, so
+                    one evaluation drives all K tracks with the robots split evenly between them.
   mode="deviation"  like profile, with the segments of `deviation` instead of `profile`: what a rider adds to an
-                    autopilot (faster / slower / more left / more right), for `make eval EVAL_SCENARIO=shared`
+                    autopilot (faster / slower / more left / more right), for `make eval EVAL_SCENARIO=shared`.
+                    With several tracks, track k of `deviation` goes with track k of the autopilot's `profile`.
 
 Turning (w_z): as in UniformVelocityCommand (uniform range or heading control) unless the profile gives it.
 p_straight = share of the segments that drive straight (w_z = 0) when the turning rate is drawn from the uniform
@@ -37,6 +40,14 @@ from isaaclab.envs.mdp.commands.velocity_command import UniformVelocityCommand
 from isaaclab.utils import configclass
 
 
+def _tracks(spec) -> list[list[tuple[float, ...]]]:
+    """profile / deviation as a list of tracks, each a list of (duration, speed[, turning]) segments.
+    spec is one track (a tuple of segments) or several (a tuple of tuples of segments)."""
+    spec = spec or ((1.0, 0.0),)
+    several = isinstance(spec[0][0], (tuple, list))
+    return [[tuple(float(x) for x in seg) for seg in track] for track in (spec if several else (spec,))]
+
+
 class AutopilotCommand(UniformVelocityCommand):
     cfg: "AutopilotCommandCfg"
 
@@ -44,16 +55,26 @@ class AutopilotCommand(UniformVelocityCommand):
         super().__init__(cfg, env)
         if cfg.mode not in ("off", "random", "profile", "deviation"):
             raise ValueError(f"AutopilotCommand: mode must be off, random, profile or deviation, not {cfg.mode!r}")
-        self._fixed = cfg.mode in ("profile", "deviation")      # every robot follows the same timed segments
+        self._fixed = cfg.mode in ("profile", "deviation")      # the robots follow fixed timed tracks
         n, dev = self.num_envs, self.device
         self._v_target = torch.zeros(n, device=dev)     # speed the autopilot is heading for
         self._v_now = torch.zeros(n, device=dev)        # ramped speed = the command
         self._has_command = torch.zeros(n, dtype=torch.bool, device=dev)   # False until the robot's first reset
-        seg = [tuple(float(x) for x in s) for s in ((cfg.deviation if cfg.mode == "deviation" else cfg.profile) or ((1.0, 0.0),))]
-        self._seg_end = torch.tensor([s[0] for s in seg], device=dev).cumsum(0)
-        self._seg_speed = torch.tensor([s[1] for s in seg], device=dev)
-        # turning rate per segment; None = no segment gives one, then w_z is left to UniformVelocityCommand
-        self._seg_turn = torch.tensor([s[2] if len(s) > 2 else 0.0 for s in seg], device=dev) if any(len(s) > 2 for s in seg) else None
+        # fixed tracks (modes profile / deviation): one row per track, padded with its last segment
+        tracks = _tracks(cfg.deviation if cfg.mode == "deviation" else cfg.profile)
+        n_seg = max(len(t) for t in tracks)
+        self._seg_end = torch.full((len(tracks), n_seg), 1.0e9, device=dev)
+        self._seg_speed = torch.zeros(len(tracks), n_seg, device=dev)
+        self._seg_turn = torch.zeros(len(tracks), n_seg, device=dev)
+        for k, track in enumerate(tracks):
+            pad = [track[-1]] * (n_seg - len(track))
+            self._seg_end[k, : len(track)] = torch.tensor([seg[0] for seg in track], device=dev).cumsum(0)
+            self._seg_speed[k] = torch.tensor([seg[1] for seg in track + pad], device=dev)
+            self._seg_turn[k] = torch.tensor([seg[2] if len(seg) > 2 else 0.0 for seg in track + pad], device=dev)
+        # turning: only if some segment gives it, otherwise w_z is left to UniformVelocityCommand
+        self._turn_given = any(len(seg) > 2 for track in tracks for seg in track)
+        self.track = torch.arange(n, device=dev) % len(tracks)          # robot i follows track i mod K
+        self._robot_seg_end = self._seg_end[self.track].contiguous()
         p = torch.tensor([cfg.p_free, cfg.p_slow, cfg.p_stop], device=dev, dtype=torch.float32)
         self._p_cum = (p / p.sum()).cumsum(0)
 
@@ -82,9 +103,10 @@ class AutopilotCommand(UniformVelocityCommand):
         c = self.cfg
         dt = self._env.step_dt
         if self._fixed:
-            t = self._env.episode_length_buf.float() * dt
-            i = torch.searchsorted(self._seg_end, t, right=True).clamp(max=len(self._seg_speed) - 1)
-            self._v_target[:] = self._seg_speed[i]
+            t = self._env.episode_length_buf.float().unsqueeze(1) * dt
+            i = torch.searchsorted(self._robot_seg_end, t.contiguous(), right=True).squeeze(1)
+            i = i.clamp(max=self._seg_end.shape[1] - 1)
+            self._v_target[:] = self._seg_speed[self.track, i]
         if c.accel_max > 0.0:
             # speeding up (away from zero) with accel_max, slowing down / reversing with decel_max
             up = (self._v_target.abs() > self._v_now.abs()) & (self._v_target * self._v_now >= 0)
@@ -100,8 +122,8 @@ class AutopilotCommand(UniformVelocityCommand):
             heading_error = math_utils.wrap_to_pi(self.heading_target[ids] - self.robot.data.heading_w.torch[ids])
             self.vel_command_b[ids, 2] = torch.clip(c.heading_control_stiffness * heading_error,
                                                     min=c.ranges.ang_vel_z[0], max=c.ranges.ang_vel_z[1])
-        if self._fixed and self._seg_turn is not None:   # the profile gives the turning rate
-            self.vel_command_b[:, 2] = self._seg_turn[i]
+        if self._fixed and self._turn_given:         # the track gives the turning rate
+            self.vel_command_b[:, 2] = self._seg_turn[self.track, i]
         if c.mode == "random":                       # profile: every robot follows the profile, nobody stands
             standing = self.is_standing_env.nonzero(as_tuple=False).flatten()
             self.vel_command_b[standing, 2] = 0.0
@@ -115,7 +137,7 @@ class AutopilotCommand(UniformVelocityCommand):
         self._has_command[ids] = True
         self._v_now[ids] = 0.0                       # a reset robot stands still: the ramp starts from zero
         if self._fixed:
-            self._v_target[ids] = self._seg_speed[0]
+            self._v_target[ids] = self._seg_speed[self.track[ids], 0]
         return extras
 
 
@@ -137,8 +159,10 @@ class AutopilotCommandCfg(UniformVelocityCommandCfg):
     keep_on_reset: bool = False
     # share of the segments that drive straight (w_z = 0) when w_z is drawn from ranges.ang_vel_z (no heading control)
     p_straight: float = 0.0
-    # mode profile: (duration [s], speed [m/s]) or (duration, speed, turning [rad/s]) segments, same for every robot,
-    # from the start of its episode
+    # mode profile: (duration [s], speed [m/s]) or (duration, speed, turning [rad/s]) segments from the start of the
+    # episode; or a tuple of several such tracks (robot i follows track i mod K)
     profile: tuple = ((6.0, 1.0), (5.0, 0.4), (4.0, 0.0), (5.0, 1.2))
     # mode deviation: the same kind of segments, used instead of profile (what a rider adds to an autopilot)
     deviation: tuple = ((18.0, 0.0),)
+    # names of the tracks, only for the plots of make eval
+    track_names: tuple = ()

@@ -31,9 +31,9 @@
                   Twowheelbalance-Twb-Shared (autopilot + rider, mdp/shared_control.py): "commanded" in all columns is
                   the shared reference, wish_vx is autopilot + what the rider's lean adds (what the rider would get
                   with full authority). When an autopilot is driving (scenarios shared*), a second file
-                  trace_<tag>_<date>.csv has one row per step: what the autopilot wants, what the rider adds, the
-                  reference and what the robots do (mean, 10 % and 90 % of the robots that have not fallen), for
-                  speed and turning rate.
+                  trace_<tag>_<date>.csv has one row per step and track: what the autopilot wants, what the rider
+                  adds, the reference and what the robots do (mean, 10 % and 90 % of the robots of that track that
+                  have not fallen), for speed and turning rate.
 
 Put this file in  TwoWheelBalance/src/TwoWheelBalance/tasks/twb/twb_env.py  (entry point in config/twb/__init__.py:
 entry_point="TwoWheelBalance.tasks.twb.twb_env:TwbEnv"). Training is unchanged: without the environment variables
@@ -218,7 +218,8 @@ class TwbEnv(ManagerBasedRLEnv):
             try:
                 rows = torch.stack(self._ev_trace).cpu().numpy()
                 trace = os.path.join(os.path.dirname(path), os.path.basename(path).replace("eval_", "trace_", 1))
-                np.savetxt(trace, rows, delimiter=",", fmt="%.4f", comments="", header=",".join(self._TRACE_COLUMNS))
+                header = f"# tracks: {'|'.join(self._ev_track_names)}\n" + ",".join(self._TRACE_COLUMNS)
+                np.savetxt(trace, rows, delimiter=",", fmt="%.4f", comments="", header=header)
             except Exception as e:
                 print(f"[TWB eval] trace not written: {e!r}")
         # --- summary
@@ -253,28 +254,35 @@ class TwbEnv(ManagerBasedRLEnv):
             self._twb_ref = commands.get_term("reference") if "reference" in commands.active_terms else None
         return self._twb_ref
 
-    _TRACE_COLUMNS = ("t", "robots", "authority_v", "authority_w",
+    _TRACE_COLUMNS = ("t", "track", "robots", "authority_v", "authority_w",
                       "v_autopilot", "v_rider", "v_ref", "v", "v_p10", "v_p90",
                       "w_autopilot", "w_rider", "w_ref", "w", "w_p10", "w_p90")
 
     def _twb_trace_step(self, shared, v: torch.Tensor, w: torch.Tensor, new_episode: torch.Tensor):
-        """One row of the trace: means over the robots that are still in their first episode (have not fallen)."""
+        """One row per track: means over that track's robots that are still in their first episode (have not fallen)."""
         if not shared.autopilot_on.any():          # no autopilot in this scenario: the per-robot table is enough
             return
         if not hasattr(self, "_ev_trace"):
             self._ev_trace = []
             self._ev_first = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+            auto = self.command_manager.get_term(shared.cfg.autopilot_command)
+            self._ev_track = getattr(auto, "track", torch.zeros(self.num_envs, dtype=torch.long, device=self.device))
+            n_tracks = int(self._ev_track.max()) + 1
+            names = tuple(getattr(auto.cfg, "track_names", ()) or ())
+            self._ev_track_names = [names[k] if k < len(names) else f"track {k + 1}" for k in range(n_tracks)]
         self._ev_first &= ~new_episode
-        m = self._ev_first
-        if not m.any():
-            return
         q = torch.tensor([0.1, 0.9], device=self.device)
-        mean = lambda x: x[m].float().mean()
-        vq, wq = torch.quantile(v[m].float(), q), torch.quantile(w[m].float(), q)
-        self._ev_trace.append(torch.stack([
-            mean(self.episode_length_buf) * self.step_dt, m.sum().float(), mean(shared.authority[:, 0]), mean(shared.authority[:, 1]),
-            mean(shared.autopilot[:, 0]), mean(shared.rider[:, 0]), mean(shared.command[:, 0]), mean(v), vq[0], vq[1],
-            mean(shared.autopilot[:, 1]), mean(shared.rider[:, 1]), mean(shared.command[:, 2]), mean(w), wq[0], wq[1]]))
+        for k in range(len(self._ev_track_names)):
+            m = self._ev_first & (self._ev_track == k)
+            if not m.any():
+                continue
+            mean = lambda x: x[m].float().mean()
+            vq, wq = torch.quantile(v[m].float(), q), torch.quantile(w[m].float(), q)
+            self._ev_trace.append(torch.stack([
+                mean(self.episode_length_buf) * self.step_dt, torch.tensor(float(k), device=self.device), m.sum().float(),
+                mean(shared.authority[:, 0]), mean(shared.authority[:, 1]),
+                mean(shared.autopilot[:, 0]), mean(shared.rider[:, 0]), mean(shared.command[:, 0]), mean(v), vq[0], vq[1],
+                mean(shared.autopilot[:, 1]), mean(shared.rider[:, 1]), mean(shared.command[:, 2]), mean(w), wq[0], wq[1]]))
 
     def _twb_wish(self, cmd: torch.Tensor) -> torch.Tensor:
         """Forward speed the rider asks for: their intended lean (rider tasks), else the command."""
@@ -379,4 +387,3 @@ def draw_text_box(frame: np.ndarray, lines: list[str]) -> np.ndarray:
         draw.text((20, 15 + k * line_h), s, font=font, fill=(255, 255, 255, 255))
     out = np.array(Image.alpha_composite(img, box).convert("RGB"))
     return out if arr.shape[-1] == 3 else np.concatenate([out, arr[..., 3:]], axis=-1)
-

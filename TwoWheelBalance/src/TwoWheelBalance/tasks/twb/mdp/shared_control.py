@@ -22,9 +22,21 @@ What the policy is given: the autopilot's (v_auto, w_auto) and the authority (a_
 and the handlebar it already has (autopilot_obs, authority_obs). It is NOT given the reference: how the inputs are
 fused is only in the reward, the policy has to learn it.
 
-In training (cfg below) every robot draws, when its episode starts: whether there is an autopilot (p_autopilot) and
-its authority (authority_v, authority_w: a share p_ends of the robots gets exactly the lowest or the highest value,
-i.e. the switch positions "off" and "on", the rest anything between). In make eval they are fixed per scenario.
+In training (cfg below) every robot draws, when its episode starts: whether there is an autopilot (p_autopilot) and,
+if there is one, the rider's authority (authority_v, authority_w: a share p_ends of the robots gets exactly the lowest
+or the highest value, i.e. the switch positions "off" and "on", the rest anything between). Without an autopilot the
+rider has full say (1, 1): the lean only ever counts less when something else drives (full_say_without_autopilot;
+the first Shared run, 10 Dec, drew the authority for every robot and learned to brake against the lean, see the
+analysis of that run). In make eval authority and autopilot are fixed per scenario.
+
+What the rider wants in training:
+    no autopilot    as in the Rider task: any speed / turning rate, a new wish every 10 s (commands.base_velocity)
+    autopilot on    the rider DEVIATES from the autopilot, the way a person would: most of the time they just agree
+                    (add nothing, share p_agree), now and then they want to go faster or slower (deviation_v) or more
+                    left or right (deviation_w), each wish held for deviation_time_range seconds. This term writes
+                    the wish into commands.base_velocity, so the mannequin leans for it and the policy feels it on
+                    the handlebar exactly as in the Rider task.
+In make eval (scenarios shared*) both parties follow fixed tracks instead (env_cfg_shared.py, TRACKS).
 
 Put this file in  TwoWheelBalance/src/TwoWheelBalance/tasks/twb/mdp/shared_control.py
 """
@@ -64,6 +76,8 @@ class SharedReferenceCommand(CommandTerm):
         self.metrics["success_rate"] = torch.zeros(n, device=dev)
         # running sums of the episode, same names as in Isaac Lab's velocity command (mdp.rider_mass_gate reads them)
         self._error_xy_sum = torch.zeros(n, device=dev)
+        self._wish = torch.zeros(n, 2, device=dev)       # training: what the rider currently adds to the autopilot (v, w)
+        self._wish_left = torch.zeros(n, device=dev)     # seconds until the rider changes their mind
         self._error_yaw_sum = torch.zeros(n, device=dev)
         self._step_count = torch.zeros(n, device=dev)
 
@@ -92,11 +106,36 @@ class SharedReferenceCommand(CommandTerm):
         self.authority[env_ids, 0] = self._pick(k, self.cfg.authority_v)
         self.authority[env_ids, 1] = self._pick(k, self.cfg.authority_w)
         self.autopilot_on[env_ids] = (torch.rand(k, device=self.device) < self.cfg.p_autopilot).float()
+        if self.cfg.full_say_without_autopilot:          # nobody else drives: lean and handlebar are the whole command
+            auth = self.authority[env_ids]
+            self.authority[env_ids] = torch.where(self.autopilot_on[env_ids].unsqueeze(1) > 0.5, auth, torch.ones_like(auth))
+        self._wish_left[env_ids] = 0.0                   # a new wish at the first step
+
+    def _new_wishes(self, ids: torch.Tensor):
+        """Training, robots with an autopilot: agree (add nothing), or faster/slower, or more left/right."""
+        c, k = self.cfg, len(ids)
+        rand = lambda lo_hi: torch.empty(k, device=self.device).uniform_(float(lo_hi[0]), float(lo_hi[1]))
+        u = torch.rand(k, device=self.device)
+        speed = (u >= c.p_agree) & (u < c.p_agree + 0.5 * (1.0 - c.p_agree))
+        turn = u >= c.p_agree + 0.5 * (1.0 - c.p_agree)
+        self._wish[ids, 0] = torch.where(speed, rand(c.deviation_v), torch.zeros(k, device=self.device))
+        self._wish[ids, 1] = torch.where(turn, rand(c.deviation_w), torch.zeros(k, device=self.device))
+        self._wish_left[ids] = rand(c.deviation_time_range)
 
     # ---------------------------------------------------------------- every step: fuse
     def _update_command(self):
         c = self.cfg
         commands = self._env.command_manager
+        rider = commands.get_term(c.rider_command)
+        if rider.cfg.mode == "off" and c.p_agree < 1.0:  # training: robots with an autopilot get a deviating rider
+            self._wish_left -= self._env.step_dt
+            on = self.autopilot_on > 0.5
+            due = (on & (self._wish_left <= 0.0)).nonzero(as_tuple=False).flatten()
+            if len(due) > 0:
+                self._new_wishes(due)
+            ids = on.nonzero(as_tuple=False).flatten()
+            rider.vel_command_b[ids, 0] = self._wish[ids, 0]       # the mannequin leans for this
+            rider.vel_command_b[ids, 2] = self._wish[ids, 1]       # and this is on the handlebar
         auto = commands.get_command(c.autopilot_command)
         self.autopilot[:, 0] = self.autopilot_on * auto[:, 0]
         self.autopilot[:, 1] = self.autopilot_on * auto[:, 2]
@@ -148,6 +187,14 @@ class SharedReferenceCommandCfg(CommandTermCfg):
     authority_v: tuple = (0.0, 1.0)             # a_v, how much the lean counts: lowest and highest value
     authority_w: tuple = (0.0, 1.0)             # a_w, how much the handlebar counts
     p_ends: float = 0.6                         # share of robots with exactly the lowest or the highest value (half each)
+    # True: robots without an autopilot always get authority (1, 1), i.e. exactly the Rider task. False: they draw it
+    # too (run of 10 Dec), which includes "stand still while the rider leans for 2.5 m/s".
+    full_say_without_autopilot: bool = True
+    # training, robots with an autopilot: what the rider adds (only when the rider's command draws randomly, mode off)
+    p_agree: float = 0.4                        # share of the wishes that add nothing (1.0 = rider always agrees)
+    deviation_v: tuple = (-1.0, 1.0)            # m/s, faster / slower than the autopilot (half of the other wishes)
+    deviation_w: tuple = (-0.5, 0.5)            # rad/s, more left / right (the other half)
+    deviation_time_range: tuple = (2.0, 5.0)    # s, how long the rider keeps one wish
     v_limits: tuple = (-1.0, 2.5)               # m/s, the reference never asks for more (speed limiter)
     w_limits: tuple = (-1.0, 1.0)               # rad/s
     vel_xy_success_threshold: float = 0.5       # as Isaac Lab's velocity command: episode-mean speed error [m/s]
@@ -165,4 +212,3 @@ def autopilot_obs(env, command_name: str = "reference") -> torch.Tensor:
 def authority_obs(env, command_name: str = "reference") -> torch.Tensor:
     """The rider's authority (a_v, a_w): how much lean and handlebar count, 0 = switched off. Shape (num_envs, 2)."""
     return env.command_manager.get_term(command_name).authority.clone()
-

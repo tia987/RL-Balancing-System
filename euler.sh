@@ -35,7 +35,7 @@ make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX=2.5 RUN_N
 # Generate terrain videos
 # for terrain in flat random_rough slope; do
 for terrain in flat; do
-    make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=cruise
+    make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=flat
 done
 
 

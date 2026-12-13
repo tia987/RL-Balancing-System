@@ -1,9 +1,9 @@
-.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot eval_compare
+.PHONY: train train_verbose train_video play play_video tensorboard logs eval eval_all eval_plot eval_compare distill_multi
 
 # VENV_ACTIVATE = .env_isaaclab/bin/activate
 TASK ?= Twowheelbalance-Twb-Twb
 PHYSICS ?= isaacsim_physx
-NUM_GPUS ?= 1
+NUM_GPUS ?= 4
 NUM_ENVS ?= 4096
 ITERATIONS ?=4000
 RIDER_MASS ?= 100
@@ -137,6 +137,17 @@ TRAIN_VMAX ?=
 RUN_NAME ?=
 # (--standalone below: torchrun picks a free port, so two jobs that land on the same node do not collide)
 LEAN_RULE ?=
+# distillation (make distill_multi): a student without the rider's mass and balance pitch learns to copy a trained
+# teacher (agents/rsl_rl_distillation_rider_cfg.py)
+#   CHECKPOINT     the teacher: model_XXXX.pt of a PPO run of the same TASK, trained with the same observations
+#   DISTILL_AGENT  rsl_rl_distillation_cfg_entry_point (MLP student, default) or rsl_rl_distillation_gru_cfg_entry_point (GRU)
+#   pass the same TRAIN_VMAX as the teacher's training, and RUN_NAME for the folder
+#   AGENT          to film / eval a student: the DISTILL_AGENT it was made with (empty = normal PPO policy)
+# The teacher already handles every rider, so the student gets 40-120 kg from the start (rider_gate start_kg=120).
+DISTILL_AGENT ?= rsl_rl_distillation_cfg_entry_point
+DISTILL_ITERATIONS ?= 1000
+AGENT ?=
+AGENT_OPT = $(if $(AGENT),--agent $(AGENT),)
 IS_RIDER = $(strip $(foreach t,-Rider -Shared -PID -LQR,$(findstring $(t),$(TASK))))
 EV_RIDER = $(if $(IS_RIDER),env.events.rider_body.params.sway=$(EV_SWAY) env.events.rider_body.params.pulse_rate=$(EV_PULSE) env.events.rider_body.params.pulse_amp=0.1,)
 EV_LEAN = $(if $(filter old,$(LEAN_RULE)),env.events.rider_body.params.speed_full=1.34615 env.events.rider_body.params.lean_shape=1.0,)
@@ -169,25 +180,31 @@ train_multi:  ## Train on several GPUs of one node (rider tasks: TRAIN_VMAX=...,
 	python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node $(NUM_GPUS) --local_ranks_filter 0 --no-python \
 		isaaclab train --rl_library rsl_rl --task $(TASK) --viz none --num_envs $(NUM_ENVS) --max_iterations $(ITERATIONS) physics=$(PHYSICS) --distributed $(TRAIN_OPTS)
 
+distill_multi:  ## Distil a student from a teacher on NUM_GPUS GPUs: CHECKPOINT=<teacher model_XXXX.pt> TRAIN_VMAX=... RUN_NAME=... [DISTILL_AGENT=...]
+	$(if $(CHECKPOINT),,$(error make distill_multi needs CHECKPOINT=logs/rsl_rl/twb/<teacher run>/model_XXXX.pt))
+	python -m torch.distributed.run --standalone --nnodes=1 --nproc_per_node $(NUM_GPUS) --local_ranks_filter 0 --no-python \
+		isaaclab train --rl_library rsl_rl --task $(TASK) --viz none --num_envs $(NUM_ENVS) --max_iterations $(DISTILL_ITERATIONS) physics=$(PHYSICS) --distributed \
+		--agent $(DISTILL_AGENT) --checkpoint $(CHECKPOINT) env.curriculum.rider_gate.params.start_kg=120.0 $(TRAIN_OPTS)
+
 play_video:  ## Play and record a video
 	HEADLESS=1 ENABLE_CAMERAS=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 128 physics=isaacsim_physx --video --video_length 10000 --video_interval 2000
 
 video_arrow: ## Add indication arrows to recording
-	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
+	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) $(AGENT_OPT) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
 	  $(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.debug_vis=True env.commands.base_velocity.heading_command=True  env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[1.0,1.0]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]'  env.observations.policy.enable_corruption=False \
 	  'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EV_LEAN) $(EXTRA)
 
 video_terrain: ## Make video for specific terrains (Twb-Shared: EVAL_SCENARIO=shared|shared_nolean|shared_auto films that scenario)
-	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
+	HEADLESS=1 ENABLE_CAMERAS=1 TWB_OVERLAY=1 isaaclab play --rl_library rsl_rl --task $(TASK) $(AGENT_OPT) --viz kit --num_envs 32 physics=isaacsim_physx --video --video_length 1200 \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.debug_vis=False env.commands.base_velocity.heading_command=False  env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[2.5,2.5]' 'env.commands.base_velocity.ranges.ang_vel_z=[0.0,0.0]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(RIDER_MASS),$(RIDER_MASS)]' env.curriculum.rider_gate.params.start_kg=$(RIDER_MASS) env.curriculum.rider_gate.params.max_kg=$(RIDER_MASS) $(EV_LEAN) $(if $(IS_SHARED),$(EV_SHARED) $(EV_EXTRA),) $(EXTRA) \
 		$(TERRAIN_OPTS)
 
-eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=flat|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope, Twb-Shared also shared|shared_nolean|shared_auto): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks)
+eval:  ## Measure ALL robots in one scenario (EVAL_SCENARIO=flat|rough|slope|turn|rider_moving|fast|autopilot|sweep|sweep_slope, Twb-Shared also shared|shared_nolean|shared_auto): CSV + plots, no video. Add CHECKPOINT=... (works for RL, PID and LQR tasks; a distilled student also needs AGENT=...)
 	@date "+[make eval] $(EVAL_SCENARIO): start Isaac Sim %H:%M:%S"
-	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EV_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) --viz none --num_envs 256 physics=isaacsim_physx \
+	TWB_EVAL=1 TWB_EVAL_TAG=$(EVAL_SCENARIO) TWB_EVAL_WARMUP=$(EV_WARMUP) TWB_EVAL_STEPS=$(EVAL_STEPS) isaaclab play --rl_library rsl_rl --task $(TASK) $(AGENT_OPT) --viz none --num_envs 256 physics=isaacsim_physx \
 		$(if $(CHECKPOINT),--checkpoint $(CHECKPOINT),) env.commands.base_velocity.heading_command=False env.commands.base_velocity.rel_standing_envs=0.0 \
 		'env.commands.base_velocity.ranges.lin_vel_x=[$(EV_VMIN),$(EV_VX)]' 'env.commands.base_velocity.ranges.ang_vel_z=[$(EV_WZ),$(EV_WZ)]' env.observations.policy.enable_corruption=False \
 		'env.events.rider_mass.params.mass_start=[$(EVAL_MASS_LO),120.0]' env.events.rider_mass.mode=startup env.curriculum.rider_gate.params.start_kg=120.0 env.curriculum.rider_gate.params.max_kg=120.0 \

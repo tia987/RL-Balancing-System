@@ -5,7 +5,7 @@
 #SBATCH --nodes=1                   # Number of nodes
 #SBATCH --ntasks=16                 # Number of tasks
 #SBATCH --ntasks-per-node=16        # Number of tasks per node
-#SBATCH --gpus-per-node=1
+#SBATCH --gpus-per-node=4
 #SBATCH --mem-per-cpu=2G            # Memory per CPU
 #SBATCH --time=24:00:00             # Wall clock time limit
 #SBATCH --mail-type=END,FAIL        # Send an email when job ends
@@ -23,10 +23,11 @@ source env.sh
 # General configuration
 TASK="Twowheelbalance-Twb-Shared"
 RUN_NAME="${RUN_NAME:-5_shared_v2+fall_penalty}"
+DISTILL_AGENT="${DISTILL_AGENT:-rsl_rl_distillation_cfg_entry_point}"
 
 # Train
 # make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX=2.5 RUN_NAME="$RUN_NAME" || exit 1
-make distill_multi TASK=Twowheelbalance-Twb-Shared CHECKPOINT=logs/rsl_rl/twb/*+"$RUN_NAME"/model_3999.pt NUM_ENVS=1024 TRAIN_VMAX=2.5 RUN_NAME=7_distill_mlp || eixt 1
+make distill_multi TASK="$TASK" CHECKPOINT=logs/rsl_rl/twb/2026-12-11_12-43-34_5_shared_v2+fall_penalty/model_3999.pt DISTILL_AGENT="$DISTILL_AGENT" NUM_ENVS=4096 TRAIN_VMAX=2.5 RUN_NAME=7_distill_mlp || exit 1
 
 # # Generate arrow videos
 # for mass in 40 80 120; do
@@ -35,7 +36,7 @@ make distill_multi TASK=Twowheelbalance-Twb-Shared CHECKPOINT=logs/rsl_rl/twb/*+
 
 # Generate terrain videos
 # for terrain in flat random_rough slope; do
-for terrain in flat, random_rough, slope; do
+for terrain in flat random_rough slope; do
   make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=turn
   make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=rider_moving
   make video_terrain TASK="$TASK" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=flat

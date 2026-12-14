@@ -22,12 +22,12 @@ source env.sh
 
 # General configuration
 TASK="Twowheelbalance-Twb-Shared"
-RUN_NAME="${RUN_NAME:-7_distillation}"
+RUN_NAME="${RUN_NAME:-1_vmax=4.0}"
 DISTILL_AGENT="${DISTILL_AGENT:-rsl_rl_distillation_cfg_entry_point}"
 
 # Train
-# make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX=5.5 RUN_NAME="$RUN_NAME" || exit 1
-make distill_multi TASK="$TASK" DISTILL_ITERATIONS=4000 CHECKPOINT=logs/rsl_rl/twb/2026-12-11_12-43-34_5_shared_v2+fall_penalty/model_3999.pt DISTILL_AGENT="$DISTILL_AGENT" NUM_ENVS=1024 TRAIN_VMAX=2.5 RUN_NAME=7_distill_mlp || exit 1
+make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX=4.0 RUN_NAME="$RUN_NAME" || exit 1
+# make distill_multi TASK="$TASK" DISTILL_ITERATIONS=4000 CHECKPOINT=logs/rsl_rl/twb/1_vmax=4.0/model_3999.pt DISTILL_AGENT="$DISTILL_AGENT" NUM_ENVS=1024 TRAIN_VMAX=4.0 RUN_NAME=2_distill_vmax=4.0 || exit 1
 
 # # Generate arrow videos
 # for mass in 40 80 120; do

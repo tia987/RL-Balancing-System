@@ -37,7 +37,7 @@ from .env_cfg_rider import RiderObservationsCfg, TwbRiderEnvCfg
 
 # Fastest speed the reference asks for [m/s], and fastest speed the riders ask for in training. Change it HERE (not
 # with TRAIN_VMAX), so that training and make eval use the same limit.
-V_MAX = 2.5
+V_MAX = 4.0
 
 # ----------------------------------------------------------------------------------------------------------------------
 # make eval EVAL_SCENARIO=shared / shared_nolean / shared_auto: four fixed tracks of 18 s, driven in the SAME run

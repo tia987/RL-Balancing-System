@@ -44,7 +44,9 @@ RUN_DIR=$(ls -d logs/rsl_rl/twb/*_"$RUN_NAME" | tail -n 1)
 CHECKPOINT=$(ls -v "$RUN_DIR"/model_*.pt | tail -n 1)
 
 # Evaluate
-make eval_all TASK="$TASK" AGENT="$DISTILL_AGENT" CHECKPOINT="$CHECKPOINT" EVAL_MASS_LO=40 TRAINED_KG=40
+make eval_all TASK="$TASK" CHECKPOINT="$CHECKPOINT" EVAL_MASS_LO=40 TRAINED_KG=40
+# make eval_all TASK="$TASK" AGENT="$DISTILL_AGENT" CHECKPOINT="$CHECKPOINT" EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_all TASK=Twowheelbalance-Twb-PID CHECKPOINT=logs/rsl_rl/twb/6_PID/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_all TASK=Twowheelbalance-Twb-LQR CHECKPOINT=logs/rsl_rl/twb/7_LQR/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_plot EVAL_SCENARIO=slope CSV="logs/rsl_rl/twb/7_LQR logs/rsl_rl/twb/5_RL logs/rsl_rl/twb/6_PID" LABELS="LQR RL PID" TRAINED_KG=40
+# make eval_compare RUNS="logs/rsl_rl/twb/week_12/7_LQR logs/rsl_rl/twb/week_14/1_distill_mlp logs/rsl_rl/twb/week_13/5_shared_v2+fall_penalty logs/rsl_rl/twb/week_12/6_PID" LABELS="LQR DIST RL PID" TRAINED_KG=40

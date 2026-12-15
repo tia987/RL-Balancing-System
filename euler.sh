@@ -22,7 +22,7 @@ source env.sh
 
 # General configuration
 TASK="Twowheelbalance-Twb-Shared"
-RUN_NAME="${RUN_NAME:-1_vmax=4.0}"
+RUN_NAME="${RUN_NAME:-2_vmax=4.0}"
 DISTILL_AGENT="${DISTILL_AGENT:-rsl_rl_distillation_cfg_entry_point}"
 
 # Train
@@ -30,12 +30,12 @@ make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX=4.0 RUN_N
 # make distill_multi TASK="$TASK" DISTILL_ITERATIONS=4000 CHECKPOINT=logs/rsl_rl/twb/1_vmax=4.0/model_3999.pt DISTILL_AGENT="$DISTILL_AGENT" NUM_ENVS=1024 TRAIN_VMAX=4.0 RUN_NAME=2_distill_vmax=4.0 || exit 1
 
 # # Generate arrow videos
-# for mass in 40 80 120; do
-#     make video_arrow TASK="$TASK" RIDER_MASS="$mass"
-# done
+for mass in 120; do
+    make video_arrow TASK="$TASK" RIDER_MASS="$mass"
+done
 
 # Generate terrain videos
-for terrain in flat random_rough slope; do
+for terrain in random_rough slope; do
   make video_terrain TASK="$TASK" AGENT="$DISTILL_AGENT" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=shared
 done
 

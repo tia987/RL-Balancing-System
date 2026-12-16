@@ -20,6 +20,8 @@ Turning (w_z): as in UniformVelocityCommand (uniform range or heading control) u
 p_straight = share of the segments that drive straight (w_z = 0) when the turning rate is drawn from the uniform
 range; standing robots get a zero target and slow down along the ramp instead of jumping to zero.
 keep_on_reset (mode off): a robot that restarts keeps its command, used by the sweep scenarios of make eval.
+lin_vel_x_env (mode off): None, or one (lowest, highest) forward speed per robot instead of ranges.lin_vel_x. Set by
+mdp/lp_curriculum.py (Twb-Shared), so that each rider asks for speeds from the speed bin of its robot's cell.
 
 It is used in two places:
   commands.base_velocity  (all tasks) what the rider wants. Everything that reads it follows it without other
@@ -77,6 +79,9 @@ class AutopilotCommand(UniformVelocityCommand):
         self._robot_seg_end = self._seg_end[self.track].contiguous()
         p = torch.tensor([cfg.p_free, cfg.p_slow, cfg.p_stop], device=dev, dtype=torch.float32)
         self._p_cum = (p / p.sum()).cumsum(0)
+        # mode off: per-robot forward speed range (num_envs x 2), None = ranges.lin_vel_x for every robot.
+        # mdp/lp_curriculum.py fills it with the speed bin of each robot's cell.
+        self.lin_vel_x_env: torch.Tensor | None = None
 
     def __str__(self) -> str:
         return super().__str__().replace("UniformVelocityCommand", f"AutopilotCommand (mode={self.cfg.mode})")
@@ -84,6 +89,11 @@ class AutopilotCommand(UniformVelocityCommand):
     # ---------------------------------------------------------------- targets
     def _resample_command(self, env_ids: Sequence[int]):
         super()._resample_command(env_ids)          # w_z, heading target, standing robots (and v_x for mode off)
+        per_robot = getattr(self, "lin_vel_x_env", None)
+        if self.cfg.mode == "off" and per_robot is not None:              # each robot its own range (lp_curriculum)
+            lo_hi = per_robot[env_ids]
+            u = torch.rand(len(env_ids), device=self.device)
+            self.vel_command_b[env_ids, 0] = lo_hi[:, 0] + u * (lo_hi[:, 1] - lo_hi[:, 0])
         if self.cfg.p_straight > 0.0:               # some segments drive straight
             straight = torch.rand(len(env_ids), device=self.device) < self.cfg.p_straight
             turn = self.vel_command_b[env_ids, 2]

@@ -18,7 +18,10 @@ What changes against the Rider task, and nothing else:
   - policy     + what the autopilot wants (2 values) + the authority (2 values). It still reads the rider's speed
                  wish from the lean and is still not told the reference. Critic only: + the reference.
   - reward     the two tracking terms follow the reference instead of the rider alone (same weights, same widths).
-  - curricula  terrain level and rider-mass gate judge the robots against the reference.
+  - curricula  learning-progress curriculum (mdp/lp_curriculum.py) instead of terrain levels and rider-mass gate: each
+                 robot gets a rider speed bin x terrain cell, more often where the policy is improving. Riders are
+                 40-120 kg from the start (gate kept at 120 kg) and never ask to stand still. make eval and the
+                 videos run without it (they set their own terrain, speeds and masses).
 With no autopilot and a = (1, 1) the reference is what the Rider task tracks, so every make eval scenario of the
 Rider task can be run on this task and means the same.
 
@@ -26,11 +29,14 @@ Put this file next to env_cfg_rider.py:  TwoWheelBalance/src/TwoWheelBalance/tas
 """
 import math
 
+from isaaclab.managers import CurriculumTermCfg as CurrTerm
+from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.utils import configclass
 
 from TwoWheelBalance.tasks.twb import mdp
+from TwoWheelBalance.tasks.twb.mdp.lp_curriculum import lp_curriculum, lp_curriculum_update
 
 from .env_cfg import CommandsCfg
 from .env_cfg_rider import RiderObservationsCfg, TwbRiderEnvCfg
@@ -145,6 +151,27 @@ class TwbSharedEnvCfg(TwbRiderEnvCfg):
             func=mdp.track_lin_vel_xy_exp, weight=1.5, params={"command_name": "reference", "std": 0.25}
         )
         self.rewards.track_ang_vel_z_exp.params["command_name"] = "reference"
-        # curricula: a robot that correctly stands still because its rider has no say must not count as a failure
-        self.curriculum.terrain_levels.params = {"command_name": "reference"}
+        # curricula: the learning-progress curriculum (mdp/lp_curriculum.py) chooses speed and terrain for every robot,
+        # so the distance-based terrain levels are off, the rider-mass gate stays at 120 kg (riders of 40-120 kg from
+        # the first iteration; the term is kept because make eval and the videos set it) and riders do not stand still
+        # (a robot asked for 0 m/s would count for its speed bin)
+        self.curriculum.terrain_levels = None
         self.curriculum.rider_gate.params["command_name"] = "reference"
+        self.curriculum.rider_gate.params["start_kg"] = 120.0
+        rider.rel_standing_envs = 0.0
+        self.curriculum.lp = CurrTerm(
+            func=lp_curriculum,
+            params={
+                "enabled": True,                  # False: robots keep their start tile, speeds uniform -1 .. V_MAX
+                "command_name": "reference",      # tracked command; robots with an autopilot are not counted
+                "speed_bin": 0.5,                 # m/s per forward speed bin, up to V_MAX (backwards: one bin)
+                "level_groups": 2,                # rows 0-4 and 5-9 of random_rough and slope (flat: one group)
+                "update_iters": 50,               # new measurement + new probabilities every 50 PPO iterations
+                "min_episodes": 20,               # episodes per measurement of a cell (all GPUs together)
+                "beta": 0.1,                      # softmax temperature [reward per second]; 0.2 = less focused
+                "epsilon": 0.1,                   # share of the robots spread evenly over all cells
+            },
+        )
+        # every step on every GPU (all GPUs share one curriculum): every update_iters iterations measure the cells
+        self.events.lp_update = EventTerm(func=lp_curriculum_update, mode="interval", interval_range_s=(0.0, 0.0),
+                                          is_global_time=True)

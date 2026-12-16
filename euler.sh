@@ -22,30 +22,39 @@ source env.sh
 
 # General configuration
 TASK="Twowheelbalance-Twb-Shared"
-RUN_NAME="${RUN_NAME:-2_vmax=4.0}"
-DISTILL_AGENT="${DISTILL_AGENT:-rsl_rl_distillation_cfg_entry_point}"
+VMAX=4.0
+TEACHER_NAME="${TEACHER_NAME:-2_vmax=4.0}"
+STUDENT_NAME="${STUDENT_NAME:-3_distill_gru_vmax=4.0}"
+DISTILL_AGENT="${DISTILL_AGENT:-rsl_rl_distillation_gru_cfg_entry_point}"
 
-# Train
-make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX=4.0 RUN_NAME="$RUN_NAME" || exit 1
-# make distill_multi TASK="$TASK" DISTILL_ITERATIONS=4000 CHECKPOINT=logs/rsl_rl/twb/1_vmax=4.0/model_3999.pt DISTILL_AGENT="$DISTILL_AGENT" NUM_ENVS=1024 TRAIN_VMAX=4.0 RUN_NAME=2_distill_vmax=4.0 || exit 1
+# newest run folder with this name, and its last checkpoint
+latest_run()   { ls -d logs/rsl_rl/twb/*_"$1" 2>/dev/null | tail -n 1; }
+latest_model() { ls -v "$1"/model_*.pt 2>/dev/null | tail -n 1; }
 
-# # Generate arrow videos
-for mass in 120; do
-    make video_arrow TASK="$TASK" RIDER_MASS="$mass"
+# Teacher
+make train_multi TASK="$TASK" ITERATIONS=4000 NUM_ENVS=1024 TRAIN_VMAX="$VMAX" RUN_NAME="$TEACHER_NAME" || exit 1
+TEACHER=$(latest_model "$(latest_run "$TEACHER_NAME")")
+[ -n "$TEACHER" ] || { echo "no checkpoint of the teacher $TEACHER_NAME"; exit 1; }
+echo "teacher: $TEACHER"
+
+# Distillation
+make distill_multi TASK="$TASK" CHECKPOINT="$TEACHER" DISTILL_AGENT="$DISTILL_AGENT" DISTILL_ITERATIONS=4000 NUM_ENVS=1024 \
+  TRAIN_VMAX="$VMAX" RUN_NAME="$STUDENT_NAME" || exit 1
+STUDENT=$(latest_model "$(latest_run "$STUDENT_NAME")")
+[ -n "$STUDENT" ] || { echo "no checkpoint of the student $STUDENT_NAME"; exit 1; }
+echo "student: $STUDENT"
+
+# Videos
+for mass in 90 120; do
+  make video_arrow TASK="$TASK" AGENT="$DISTILL_AGENT" CHECKPOINT="$STUDENT" RIDER_MASS="$mass"
 done
-
-# Generate terrain videos
 for terrain in random_rough slope; do
-  make video_terrain TASK="$TASK" AGENT="$DISTILL_AGENT" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=shared
+  make video_terrain TASK="$TASK" AGENT="$DISTILL_AGENT" CHECKPOINT="$STUDENT" RIDER_MASS=60 TERRAIN="$terrain" EVAL_SCENARIO=shared
 done
 
-
-RUN_DIR=$(ls -d logs/rsl_rl/twb/*_"$RUN_NAME" | tail -n 1)
-CHECKPOINT=$(ls -v "$RUN_DIR"/model_*.pt | tail -n 1)
-
-# Evaluate
-make eval_all TASK="$TASK" CHECKPOINT="$CHECKPOINT" EVAL_MASS_LO=40 TRAINED_KG=40
-# make eval_all TASK="$TASK" AGENT="$DISTILL_AGENT" CHECKPOINT="$CHECKPOINT" EVAL_MASS_LO=40 TRAINED_KG=40
+# Evaluation, first student then teacher
+make eval_all TASK="$TASK" CHECKPOINT="$STUDENT" EVAL_MASS_LO=40 TRAINED_KG=40 AGENT="$DISTILL_AGENT"
+make eval_all TASK="$TASK" CHECKPOINT="$TEACHER" EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_all TASK=Twowheelbalance-Twb-PID CHECKPOINT=logs/rsl_rl/twb/6_PID/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_all TASK=Twowheelbalance-Twb-LQR CHECKPOINT=logs/rsl_rl/twb/7_LQR/model_0.pt EVAL_MASS_LO=40 TRAINED_KG=40
 # make eval_plot EVAL_SCENARIO=slope CSV="logs/rsl_rl/twb/7_LQR logs/rsl_rl/twb/5_RL logs/rsl_rl/twb/6_PID" LABELS="LQR RL PID" TRAINED_KG=40

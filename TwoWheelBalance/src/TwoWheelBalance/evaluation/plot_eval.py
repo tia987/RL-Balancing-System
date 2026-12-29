@@ -22,7 +22,14 @@ against the speed the rider asks for, the reached speed, the rider's authority (
 rider asks), how often the chair holds back, falls, torque near the limit, wheel-speed headroom and the largest tilt.
 "Pass" does not apply there: the sweep asks for unsafe speeds on purpose. CSVs from before these columns existed
 still work; the new panels and columns stay empty for them.
-Old CSVs without a scenario in the name count as scenario "cruise".
+Autopilot + rider (task Twowheelbalance-Twb-Shared, scenarios shared / shared_nolean / shared_auto): make eval also
+writes trace_<scenario>_<date>.csv (one row per step). It is plotted as trace_<scenario>_<date>.png next to it
+(comparisons: <scenario>_trace.png): commanded vs reached speed and turning rate over time, with what the autopilot
+wants, what the rider adds and the reference the two are fused into. "Followed" = how much of the rider's deviations
+the chair actually did (1 = all of it, 0 = none), to compare with how much they were supposed to count.
+Scenario "flat" was called "cruise" before: eval_cruise_*.csv and old CSVs without a scenario in the name count as "flat".
+A run that has no CSV for the scenario (or a folder that does not exist) is left out with a WARNING instead of stopping
+the plot; every run keeps its colour, so the same label has the same colour in every figure of a comparison.
 Needs only numpy and matplotlib (no Isaac Sim), so it also runs on a laptop.
 """
 from __future__ import annotations
@@ -48,15 +55,37 @@ TAU_MAX = 144.0                                                     # wheel torq
 _NAME = re.compile(r"^eval_(.*?)_?(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.csv$")
 
 
+ALIASES = {"cruise": "flat"}        # old scenario names -> current ones (make eval EVAL_SCENARIO=cruise became flat)
+
+
+def canonical(scenario: str | None) -> str | None:
+    """Current name of a scenario: 'cruise' -> 'flat', everything else unchanged."""
+    return ALIASES.get(scenario, scenario) if scenario else scenario
+
+
 def scenario_of(path: str) -> str:
-    """eval_slope_2026-12-04_10-00-00.csv -> 'slope'; old eval_2026-....csv -> 'cruise'."""
+    """eval_slope_2026-12-04_10-00-00.csv -> 'slope'; eval_cruise_... and old eval_2026-....csv -> 'flat'."""
     m = _NAME.match(os.path.basename(path))
-    return (m.group(1) or "cruise") if m else "?"
+    return canonical(m.group(1) or "flat") if m else "?"
 
 
 def find_csvs(folder: str, scenario: str | None) -> list[str]:
     found = [c for c in glob.glob(os.path.join(folder, "**", "eval_*.csv"), recursive=True) if "_compare" not in c]
-    return [c for c in found if scenario is None or scenario_of(c) == scenario]
+    return [c for c in found if scenario is None or scenario_of(c) == canonical(scenario)]
+
+
+_COLOR_BY_LABEL: dict[str, str] = {}   # comparisons: one fixed colour per run label (set in main / all_scenarios)
+
+
+def color_of(i: int, label: str) -> str:
+    """Colour of a run: fixed per label in a comparison (a run missing from one scenario does not shift the others),
+    otherwise by position."""
+    return _COLOR_BY_LABEL.get(label, COLORS[i % len(COLORS)])
+
+
+def fix_colors(labels: list[str]) -> None:
+    _COLOR_BY_LABEL.clear()
+    _COLOR_BY_LABEL.update({lab: COLORS[i % len(COLORS)] for i, lab in enumerate(labels)})
 
 
 def load(path: str) -> dict[str, np.ndarray]:
@@ -95,6 +124,16 @@ FALL_DEG = 34.4      # bad_orientation termination: 0.6 rad
 
 def is_sweep(scenario: str) -> bool:
     return scenario.startswith("sweep")
+
+
+def with_asked(runs: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Adds column 'asked' = the speed the rider asks for. That is wish_vx; in the Shared task the commanded speed
+    (the reference) is something else, because it is limited to the task's top speed. Old CSVs: the command."""
+    out = []
+    for label, d in runs:
+        wish = col(d, "wish_vx")
+        out.append((label, {**d, "asked": wish if np.isfinite(wish).all() else d["cmd_vx"]}))
+    return out
 
 
 def col(d: dict, name: str) -> np.ndarray:
@@ -142,7 +181,7 @@ def plot(runs: list[tuple[str, dict]], out_png: str, max_err: float, trained_fro
         for i, (label, d) in enumerate(runs):
             if col not in d:
                 continue
-            c = COLORS[i % len(COLORS)]
+            c = color_of(i, label)
             ax.scatter(d["rider_kg"], d[col], s=9, alpha=0.45, color=c, label=label)
             binned_median(ax, d["rider_kg"], d[col], c)
         if col == "vx":
@@ -168,7 +207,7 @@ def plot(runs: list[tuple[str, dict]], out_png: str, max_err: float, trained_fro
         groups = mass_groups(d["rider_kg"])
         x = np.array([(lo + hi) / 2 for lo, hi, _ in groups]) + (i - (len(runs) - 1) / 2) * width
         share = np.array([100.0 * (d["falls"][m] > 0).mean() for _, _, m in groups])
-        ax.bar(x, share, width=width, color=COLORS[i % len(COLORS)], alpha=0.8, label=label)
+        ax.bar(x, share, width=width, color=color_of(i, label), alpha=0.8, label=label)
     ax.set_title("robots that fell [%] per 20 kg group", fontsize=10)
     ax.set_ylim(0, 100)
     ax.set_xlim(-5, 125)
@@ -179,7 +218,7 @@ def plot(runs: list[tuple[str, dict]], out_png: str, max_err: float, trained_fro
         ax = axes[7]
         for i, (label, d) in enumerate(runs):
             if "com_x_cm" in d:
-                ax.scatter(d["com_x_cm"], d["abs_err"], s=9, alpha=0.45, color=COLORS[i % len(COLORS)], label=label)
+                ax.scatter(d["com_x_cm"], d["abs_err"], s=9, alpha=0.45, color=color_of(i, label), label=label)
         ax.set_title("speed error vs CoM offset", fontsize=10)
         ax.set_xlabel("CoM offset forward [cm]")
     else:
@@ -228,15 +267,16 @@ def plot_sweep(runs: list[tuple[str, dict]], out_png: str, scenario: str):
     """Shared control: everything against the speed the rider asks for (one speed per robot)."""
     fig, axes = plt.subplots(2, 4, figsize=(18, 7.8), constrained_layout=True)
     axes = axes.ravel()
-    vmax = max(float(np.nanmax(d["cmd_vx"])) for _, d in runs)
+    runs = with_asked(runs)
+    vmax = max(float(np.nanmax(d["asked"])) for _, d in runs)
 
-    def scatter(ax, y_of, title, x_key="cmd_vx", width=SWEEP_BIN):
+    def scatter(ax, y_of, title, x_key="asked", width=SWEEP_BIN):
         for i, (label, d) in enumerate(runs):
             y = y_of(d)
             ok = np.isfinite(y)
             if not ok.any():
                 continue
-            c = COLORS[i % len(COLORS)]
+            c = color_of(i, label)
             ax.scatter(d[x_key][ok], y[ok], s=9, alpha=0.45, color=c, label=label)
             binned_median(ax, d[x_key][ok], y[ok], c, width=width)
         ax.set_title(title, fontsize=10)
@@ -253,7 +293,7 @@ def plot_sweep(runs: list[tuple[str, dict]], out_png: str, scenario: str):
     scatter(ax, lambda d: d["vx"], "reached speed [m/s]")
     ax.plot([0, vmax], [0, vmax], color="0.4", ls="--", lw=1)
     ax.text(0.45 * vmax, 0.45 * vmax, "what the rider asks  ", ha="right", va="bottom", fontsize=8, color="0.4")
-    note(ax, 5.55, "wheel limit (20 km/h)", "#b9322d")
+    note(ax, 5.55, "Genny top speed (20 km/h)", "#b9322d")
     scatter(axes[1], lambda d: col(d, "authority"), "rider's authority (1 = does what the rider asks)")
     axes[1].set_ylim(0, 1.05)
     # falls per asked-speed bin
@@ -263,11 +303,11 @@ def plot_sweep(runs: list[tuple[str, dict]], out_png: str, scenario: str):
     for i, (label, d) in enumerate(runs):
         xs, share = [], []
         for lo, hi in zip(edges[:-1], edges[1:]):
-            m = (d["cmd_vx"] >= lo) & (d["cmd_vx"] < hi)
+            m = (d["asked"] >= lo) & (d["asked"] < hi)
             if m.any():
                 xs.append((lo + hi) / 2 + (i - (len(runs) - 1) / 2) * width)
                 share.append(100.0 * (d["falls"][m] > 0).mean())
-        ax.bar(xs, share, width=width, color=COLORS[i % len(COLORS)], alpha=0.8, label=label)
+        ax.bar(xs, share, width=width, color=color_of(i, label), alpha=0.8, label=label)
     ax.set_title(f"robots that fell [%] per {SWEEP_BIN:g} m/s", fontsize=10)
     ax.set_ylim(0, 100)
     if all((d["falls"] == 0).all() for _, d in runs):
@@ -308,7 +348,7 @@ def summary_sweep(runs: list[tuple[str, dict]], scenario: str, width: float = 1.
          "every robot asks for one speed (column 'asked'); authority 1 = the chair does exactly what the rider asks;",
          "held back = share of the time > 0.2 m/s slower than asked; near limit = share of the time the torque is above",
          "90 % of the limit (velocity drive: Isaac Lab's estimate); top wheel = fastest wheel / wheel speed limit", ""]
-    for label, d in runs:
+    for label, d in with_asked(runs):
         L += [f"## {label}", "",
               "| asked [m/s] | robots | reached [m/s] | authority | held back | faster | near limit | top wheel | max tilt [deg] | fell |",
               "|---|---|---|---|---|---|---|---|---|---|"]
@@ -318,16 +358,127 @@ def summary_sweep(runs: list[tuple[str, dict]], scenario: str, width: float = 1.
                     f"{100 * nanmean(col(d, 'near_limit_share')[m]):.0f} % | {nanpct(col(d, 'wheel_speed_max')[m], 100):.2f} | "
                     f"{nanpct(col(d, 'max_tilt_deg')[m], 100):.1f} | {100 * (d['falls'][m] > 0).mean():.0f} % |")
         L.append(row("all", np.ones_like(d["vx"], dtype=bool)))
-        edges = np.arange(0.0, d["cmd_vx"].max() + width, width)
+        edges = np.arange(0.0, d["asked"].max() + width, width)
         for lo, hi in zip(edges[:-1], edges[1:]):
-            m = (d["cmd_vx"] >= lo) & (d["cmd_vx"] < hi)
+            m = (d["asked"] >= lo) & (d["asked"] < hi)
             if m.any():
                 L.append(row(f"{lo:.0f}-{hi:.0f}", m))
         L.append("")
     return "\n".join(L)
 
 
-SCENARIO_ORDER = ["cruise", "turn", "fast", "autopilot", "rider_moving", "rough", "slope", "sweep", "sweep_slope"]
+SCENARIO_ORDER = ["flat", "turn", "fast", "autopilot", "rider_moving", "rough", "slope", "sweep", "sweep_slope",
+                  "shared", "shared_nolean", "shared_auto"]
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# Autopilot + rider: commanded vs reached over time (trace_*.csv of the task Twowheelbalance-Twb-Shared)
+# ----------------------------------------------------------------------------------------------------------------------
+def trace_of(eval_csv: str) -> str | None:
+    """The trace that make eval wrote together with an eval CSV (same name, trace_ instead of eval_), if there is one."""
+    name = os.path.basename(eval_csv)
+    path = os.path.join(os.path.dirname(eval_csv), name.replace("eval_", "trace_", 1))
+    return path if name.startswith("eval_") and os.path.isfile(path) else None
+
+
+def load_trace(path: str) -> tuple[list[str], list[dict[str, np.ndarray]]]:
+    """(track names, one dict of columns per track). Old traces without tracks: one unnamed track."""
+    with open(path) as f:
+        first = f.readline()
+    names = first.split(":", 1)[1].strip().split("|") if first.startswith("# tracks:") else None
+    data = np.atleast_1d(np.genfromtxt(path, delimiter=",", names=True, dtype=float, skip_header=1 if names else 0))
+    cols = {name: np.asarray(data[name], dtype=float) for name in data.dtype.names}
+    if "track" not in cols:
+        return [""], [cols]
+    ids = cols["track"].astype(int)
+    names = names or [f"track {k + 1}" for k in range(ids.max() + 1)]
+    return names, [{c: v[ids == k] for c, v in cols.items()} for k in range(len(names))]
+
+
+def followed(t: dict, k: str) -> float:
+    """Share of the rider's deviations the chair did: least-squares slope of (reached - autopilot) on (rider's part)."""
+    dev, got = t[f"{k}_rider"], t[k] - t[f"{k}_autopilot"]
+    den = float(np.sum(dev**2))
+    return float(np.sum(dev * got) / den) if den > 1e-2 else float("nan")
+
+
+def trace_numbers(t: dict) -> dict:
+    if len(t["t"]) == 0:
+        return dict(a_v=np.nan, a_w=np.nan, err_v=np.nan, err_w=np.nan, follow_v=np.nan, follow_w=np.nan, robots=0, fell=0)
+    return dict(a_v=float(t["authority_v"].mean()), a_w=float(t["authority_w"].mean()),
+                err_v=float(np.abs(t["v_ref"] - t["v"]).mean()), err_w=float(np.abs(t["w_ref"] - t["w"]).mean()),
+                follow_v=followed(t, "v"), follow_w=followed(t, "w"),
+                robots=int(t["robots"][0]), fell=int(t["robots"][0] - t["robots"][-1]))
+
+
+def _f(x: float) -> str:
+    return "-" if not np.isfinite(x) else f"{x:.2f}"
+
+
+def plot_trace(runs: list[tuple[str, tuple]], out_png: str, scenario: str):
+    """One column per track, rows: forward speed and turning rate over time. Inputs and reference from the first run,
+    reached per run."""
+    names, ref_tracks = runs[0][1]
+    n_tr = len(names)
+    fig, axes = plt.subplots(2, n_tr, figsize=(4.6 * n_tr + 1.5, 7.6), sharex=True, sharey="row", constrained_layout=True,
+                             squeeze=False)
+    for j in range(n_tr):
+        ref = ref_tracks[j]
+        if len(ref["t"]) == 0:
+            continue
+        for row, (k, unit, name) in enumerate((("v", "m/s", "forward speed"), ("w", "rad/s", "turning rate"))):
+            ax = axes[row, j]
+            on = np.abs(ref[f"{k}_rider"]) > 0.02         # light bands where the rider adds something
+            edges = np.flatnonzero(np.diff(np.concatenate([[0], on.astype(int), [0]])))
+            for a, b in zip(edges[::2], edges[1::2]):
+                ax.axvspan(ref["t"][a], ref["t"][b - 1], color="#d66e1e", alpha=0.08, lw=0)
+            ax.plot(ref["t"], ref[f"{k}_autopilot"], color="0.55", ls="--", lw=1.4, label="autopilot wants")
+            ax.plot(ref["t"], ref[f"{k}_ref"], color="black", lw=1.4, label="reference (what the chair should do)")
+            ax.plot(ref["t"], ref[f"{k}_autopilot"] + ref[f"{k}_rider"], color="#d66e1e", ls=":", lw=2.0,
+                    label="autopilot + what the rider adds")
+            for i, (label, (_, tracks)) in enumerate(runs):
+                t, c = tracks[j], color_of(i, label)
+                if len(t["t"]) == 0:
+                    continue
+                if len(runs) == 1:
+                    ax.fill_between(t["t"], t[f"{k}_p10"], t[f"{k}_p90"], color=c, alpha=0.18, lw=0, label="80 % of the robots")
+                ax.plot(t["t"], t[k], color=c, lw=2.0, label="reached (mean)" if len(runs) == 1 else f"reached, {label}")
+            ax.axhline(0.0, color="0.8", lw=0.8, zorder=0)
+            ax.grid(alpha=0.25)
+            if j == 0:
+                ax.set_ylabel(f"{name} [{unit}]")
+        lines = []
+        for label, (_, tracks) in runs:
+            m = trace_numbers(tracks[j])
+            lines.append(f"{label + ': ' if len(runs) > 1 else ''}followed {_f(m['follow_v'])} / {_f(m['follow_w'])}, "
+                         f"error {_f(m['err_v'])} / {_f(m['err_w'])}, fell {m['fell']}/{m['robots']}")
+        axes[0, j].set_title((names[j] or "") + "\n" + "\n".join(lines), fontsize=9.5)
+        axes[1, j].set_xlabel("time since the start [s]")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, fontsize=8.5, ncol=6, loc="lower center", bbox_to_anchor=(0.5, -0.045), frameon=False)
+    m0 = trace_numbers(next((t for t in ref_tracks if len(t["t"])), ref_tracks[0]))
+    fig.suptitle(f"make eval, scenario {scenario}: autopilot + rider, commanded vs reached   "
+                 f"(lean counts {_f(m0['a_v'])}, handlebar counts {_f(m0['a_w'])})\n"
+                 "per track: deviations followed speed / turning (1 = all of the rider's deviation was driven, 0 = none), "
+                 "mean error to the reference [m/s] / [rad/s], robots fallen; shaded = the rider adds something",
+                 fontsize=10.5)
+    fig.savefig(out_png, dpi=120, bbox_inches="tight")
+    plt.close(fig)
+
+
+def summary_trace(runs: list[tuple[str, tuple]], scenario: str) -> str:
+    L = ["", f"## autopilot + rider over time, scenario {scenario}", "",
+         "followed = share of the rider's deviations from the autopilot that the chair did (1 = all, 0 = none, - = the "
+         "rider adds nothing on this track); counts = how much they were supposed to count (authority). Means over the "
+         "robots that did not fall.", "",
+         "| run | track | lean counts | speed deviations followed | handlebar counts | turning deviations followed | "
+         "error to reference [m/s] | [rad/s] | fell |", "|---|---|---|---|---|---|---|---|---|"]
+    for label, (names, tracks) in runs:
+        for name, t in zip(names, tracks):
+            m = trace_numbers(t)
+            L.append(f"| {label} | {name} | {_f(m['a_v'])} | {_f(m['follow_v'])} | {_f(m['a_w'])} | {_f(m['follow_w'])} | "
+                     f"{_f(m['err_v'])} | {_f(m['err_w'])} | {m['fell']} of {m['robots']} |")
+    return "\n".join(L)
 
 
 def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str, max_err: float):
@@ -350,18 +501,19 @@ def overview(table: dict, labels: list[str], scenarios: list[str], out_png: str,
                 xs.append(x[j] + (i - (len(labels) - 1) / 2) * width)
                 ys.append(m[key])
                 lo.append(m.get(key + "_p10", m[key])); hi.append(m.get(key + "_p90", m[key]))
-            c = COLORS[i % len(COLORS)]
+            c = color_of(i, lab)
             ax.bar(xs, ys, width=width * 0.92, color=c, label=lab)
             if key in ("err", "pitch_sd", "auth", "tilt"):
                 ax.vlines(xs, lo, hi, color="0.25", lw=1.2)
             if key == "pass_rate":
-                for xx, yy in zip(xs, ys):
-                    ax.text(xx, yy + 1.5, f"{yy:.0f}", ha="center", va="bottom", fontsize=7.5, color="0.25")
+                for xx, yy in zip(xs, ys):     # several runs: numbers upright would run into each other
+                    ax.text(xx, yy + 1.5, f"{yy:.0f}", ha="center", va="bottom", fontsize=7.5, color="0.25",
+                            rotation=90 if len(labels) > 2 else 0)
         if key == "err":
             ax.axhline(max_err, color="#b9322d", ls="--", lw=1)
             ax.text(x[0] - 0.45, max_err, f" pass limit {max_err:g} m/s", ha="left", va="bottom", fontsize=8, color="#b9322d",
                     bbox=dict(fc="white", ec="none", alpha=0.8, pad=1))
-        ax.set_xticks(x, [s.replace("_", " ") for s in scenarios])
+        ax.set_xticks(x, [s.replace("_", "\n") for s in scenarios], fontsize=8.5)     # two lines: no overlap
         ax.set_xlim(-0.5, len(scenarios) - 0.5)
         ax.set_title(title, fontsize=10)
         if ymax:
@@ -394,10 +546,12 @@ def run_metrics(d: dict, max_err: float, scenario: str = "") -> dict:
 
 
 def all_scenarios(folders: list[str], labels: list[str], out_dir: str, max_err: float, trained_from):
+    fix_colors(labels)                  # same colour per run in every figure, also where a run is missing
     found = {lab: {} for lab in labels}
     for lab, f in zip(labels, folders):
         if not os.path.isdir(f):
-            sys.exit(f"--all-scenarios needs run folders, {f} is not one")
+            print(f"WARNING: {f} is not a run folder, {lab} is left out")
+            continue
         for c in find_csvs(f, None):
             sc = scenario_of(c)
             if sc not in found[lab] or os.path.getmtime(c) > os.path.getmtime(found[lab][sc]):
@@ -406,6 +560,12 @@ def all_scenarios(folders: list[str], labels: list[str], out_dir: str, max_err: 
     scenarios = [s for s in SCENARIO_ORDER if s in scen] + sorted(scen - set(SCENARIO_ORDER))
     if not scenarios:
         sys.exit("no eval_*.csv in the given folders")
+    for lab in labels:
+        missing = [sc for sc in scenarios if sc not in found[lab]]
+        if missing and found[lab]:
+            print(f"WARNING: {lab} has no CSV for {', '.join(missing)} (left empty in those figures)")
+        elif not found[lab]:
+            print(f"WARNING: {lab} has no eval_*.csv at all")
     os.makedirs(out_dir, exist_ok=True)
     table, parts = {}, []
     for sc in scenarios:
@@ -416,6 +576,11 @@ def all_scenarios(folders: list[str], labels: list[str], out_dir: str, max_err: 
         else:
             plot(runs, os.path.join(out_dir, f"{sc}.png"), max_err, trained_from, sc)
             text = summary(runs, max_err, sc)
+        traces = [(lab, trace_of(found[lab][sc])) for lab in labels if sc in found[lab]]
+        if traces and all(t for _, t in traces):
+            tr = [(lab, load_trace(t)) for lab, t in traces]
+            plot_trace(tr, os.path.join(out_dir, f"{sc}_trace.png"), sc)
+            text += "\n" + summary_trace(tr, sc)
         parts.append(text.replace("# make eval summary", "## make eval summary", 1))
         table[sc] = {}
         for lab, d in runs:
@@ -454,8 +619,8 @@ def main():
                    help="use the newest eval_*.csv below DIR (e.g. logs/rsl_rl) or in the current folder")
     p.add_argument("--labels", nargs="*", help="one label per CSV / folder (default: the run folder name)")
     p.add_argument("--scenario", default=None,
-                   help="only use CSVs of this scenario (cruise, rough, slope, turn, rider_moving, fast, autopilot, sweep, "
-                        "sweep_slope) for folders/--latest")
+                   help="only use CSVs of this scenario (flat [old name: cruise], rough, slope, turn, rider_moving, fast, autopilot, sweep, "
+                        "sweep_slope, shared, shared_nolean, shared_auto) for folders/--latest")
     p.add_argument("--all-scenarios", action="store_true",
                    help="run folders only: every scenario found -> one figure each + overview.png + summary.md")
     p.add_argument("--compare-dir", default="comparison",
@@ -476,33 +641,48 @@ def main():
         out_dir = os.path.join(a.compare_dir, _safe("_".join(labels)))
         all_scenarios(a.csv, labels, out_dir, a.max_speed_error, a.trained_from)
         return
+    a.scenario = canonical(a.scenario)
     what = f"eval_{a.scenario}_*.csv" if a.scenario else "eval_*.csv"
-    files = []
-    for f in a.csv:
+    if a.scenario == "flat":
+        what += " (or the old eval_cruise_*.csv)"
+    asked = len(a.csv) + (1 if a.latest else 0)          # runs asked for (some may be left out below)
+    if a.labels:
+        fix_colors(a.labels)
+    pairs = []                                           # (label or None, csv) of the runs that have the scenario
+    for k, f in enumerate(a.csv):
+        lab = a.labels[k] if a.labels else None
         if os.path.isdir(f):        # a run folder: take its newest eval CSV (of the scenario)
             found = find_csvs(f, a.scenario)
             if not found:
-                sys.exit(f"no {what} in {f} (run make eval with CHECKPOINT=... from that folder first)")
-            files.append(max(found, key=os.path.getmtime))
+                print(f"WARNING: no {what} in {f}, {lab or 'this run'} is left out "
+                      f"(make eval EVAL_SCENARIO=... CHECKPOINT=... from that folder adds it)")
+                continue
+            pairs.append((lab, max(found, key=os.path.getmtime)))
+        elif os.path.isfile(f):
+            pairs.append((lab, f))
         else:
-            files.append(f)
+            print(f"WARNING: {f} does not exist, {lab or 'this run'} is left out")
     if a.latest:
         here = [c for c in glob.glob("eval_*.csv")          # CSV written into the current folder (no log_dir)
                 if "_compare" not in c and (a.scenario is None or scenario_of(c) == a.scenario)]
         found = find_csvs(a.latest, a.scenario) + here
-        if not found:
-            sys.exit(f"no {what} below {a.latest}")
-        files.append(max(found, key=os.path.getmtime))
-    if not files:
+        if found:
+            pairs.append((a.labels[-1] if a.labels else None, max(found, key=os.path.getmtime)))
+        else:
+            print(f"WARNING: no {what} below {a.latest}")
+    if not asked:
         p.error("give at least one CSV or --latest DIR")
+    if not pairs:
+        sys.exit(f"no {what} in any of the given runs, nothing to plot")
+    files = [f for _, f in pairs]
+    labels = [lab or default for (lab, _), default in zip(pairs, default_labels(files))]
     scenarios = sorted({scenario_of(f) for f in files})
     if len(scenarios) > 1:
         print(f"WARNING: comparing different scenarios {scenarios}; use --scenario (make eval_plot EVAL_SCENARIO=...)")
     scenario = "+".join(scenarios)
-    labels = a.labels or default_labels(files)
     runs = [(lab, load(f)) for lab, f in zip(labels, files)]
-    if len(files) > 1:
-        out_dir = os.path.join(a.compare_dir, _safe("_".join(labels)))
+    if asked > 1:                   # a comparison stays one, also when runs were left out
+        out_dir = os.path.join(a.compare_dir, _safe("_".join(a.labels or labels)))
         os.makedirs(out_dir, exist_ok=True)
         base = os.path.join(out_dir, scenario)
     else:
@@ -513,13 +693,18 @@ def main():
     else:
         plot(runs, base + ".png", a.max_speed_error, a.trained_from, scenario)
         text = summary(runs, a.max_speed_error, scenario)
+    traces = [trace_of(f) for f in files]
+    trace_png = None
+    if all(traces):                         # Twb-Shared: commanded vs reached over time
+        tr = [(lab, load_trace(t)) for lab, t in zip(labels, traces)]
+        trace_png = os.path.splitext(traces[0])[0] + ".png" if asked == 1 else base + "_trace.png"
+        plot_trace(tr, trace_png, scenario)
+        text += "\n" + summary_trace(tr, scenario)
     with open(base + ".md", "w") as f:
         f.write(text + "\n")
     print(text)
-    print(f"\nplots: {base}.png\ntable: {base}.md")
+    print(f"\nplots: {base}.png" + (f", {trace_png}" if trace_png else "") + f"\ntable: {base}.md")
 
 
 if __name__ == "__main__":
     main()
-
-

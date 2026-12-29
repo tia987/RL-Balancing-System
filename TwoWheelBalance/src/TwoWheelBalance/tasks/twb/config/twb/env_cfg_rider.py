@@ -149,4 +149,8 @@ class TwbRiderEnvCfg(TwbEnvCfg):
         self.rewards.track_rider_intent = RewTerm(
             func=mdp.track_rider_intent_exp, weight=1.5, params={"std": 0.25, "safe_limit": False}
         )
-
+        # Falls cost something. Without this term a fall only loses the reward still to come, which the discount (gamma
+        # 0.99 at 60 steps/s) counts for about 1.7 s, i.e. ~4-5. -200 x 1/60 s = -3.3 per fall roughly doubles that
+        # (Isaac Lab's humanoid tasks use the same -200; its cartpole uses -2, the line commented out in env_cfg.py).
+        # Only bad_orientation counts: a time-out is not a fall. Inherited by Twb-Shared.
+        self.rewards.terminating = RewTerm(func=mdp.is_terminated, weight=-200.0)

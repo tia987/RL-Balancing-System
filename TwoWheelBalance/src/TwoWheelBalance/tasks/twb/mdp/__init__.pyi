@@ -9,6 +9,7 @@ __all__ = [
     "balance_error", "balance_pose_l2", "balance_pitch_obs",
     "rider_body_step", "rider_lean_obs", "joystick_command",
     "rider_intent_speed", "track_rider_intent_exp", "safe_speed", "rider_torque_load_obs",
+    "autopilot_obs", "authority_obs",
 ]
 
 # Forward stable MDP terms lazily, then override with environment-specific terms below.
@@ -22,3 +23,4 @@ from .pid_action import PIDBalanceAction, PIDBalanceActionCfg
 from .lqr_action import LQRBalanceAction, LQRBalanceActionCfg
 from .commands import TwbVelocityCommand, TwbVelocityCommandCfg
 from .autopilot import AutopilotCommand, AutopilotCommandCfg
+from .shared_control import SharedReferenceCommand, SharedReferenceCommandCfg, autopilot_obs, authority_obs

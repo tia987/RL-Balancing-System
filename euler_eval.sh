@@ -46,5 +46,5 @@ for c in PID LQR; do
   done
 done
 
-# 3) the figures of the report (runs without CSVs are listed and left out)
-python3 TwoWheelBalance/src/TwoWheelBalance/evaluation/report_figures.py logs/rsl_rl/twb --out report_figures
+# 3) the figures of the report, read from logs/rsl_rl/twb (runs that are not on Euler are listed and left out)
+python3 TwoWheelBalance/src/thesis_plots/make_all.py

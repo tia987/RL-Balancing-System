@@ -28,6 +28,12 @@
                   TWB_EVAL_WARMUP: seconds after a reset or a command change that are NOT counted (default 0 = every
                   step is measured, the start from standstill included; 4 = only the steady cruising).
                   TWB_EVAL_TAG: scenario name put into the file name (eval_<tag>_<date>.csv), set by `make eval`.
+                  Twowheelbalance-Twb-Shared (autopilot + rider, mdp/shared_control.py): "commanded" in all columns is
+                  the shared reference, wish_vx is autopilot + what the rider's lean adds (what the rider would get
+                  with full authority). When an autopilot is driving (scenarios shared*), a second file
+                  trace_<tag>_<date>.csv has one row per step and track: what the autopilot wants, what the rider
+                  adds, the reference and what the robots do (mean, 10 % and 90 % of the robots of that track that
+                  have not fallen), for speed, turning rate and chair pitch [deg].
 
 Put this file in  TwoWheelBalance/src/TwoWheelBalance/tasks/twb/twb_env.py  (entry point in config/twb/__init__.py:
 entry_point="TwoWheelBalance.tasks.twb.twb_env:TwbEnv"). Training is unchanged: without the environment variables
@@ -115,9 +121,11 @@ class TwbEnv(ManagerBasedRLEnv):
             print(f"[TWB eval] {time.strftime('%H:%M:%S')}: Isaac Sim, scene and policy loaded, measuring "
                   f"{self._ev_total} steps", flush=True)
         ev = self._ev
-        cmd = self.command_manager.get_command("base_velocity")
-        changed = (cmd - self._ev_prev_cmd).abs().sum(1) > 1e-4
-        self._ev_prev_cmd = cmd.clone()
+        asked = self.command_manager.get_command("base_velocity")       # what the rider is told to want
+        changed = (asked - self._ev_prev_cmd).abs().sum(1) > 1e-4
+        self._ev_prev_cmd = asked.clone()
+        shared = self._twb_shared()
+        cmd = asked if shared is None else shared.command              # what the chair is supposed to do
         new_episode = self.episode_length_buf == 0                      # robot was reset in this step
         self._ev_const = torch.where(changed | new_episode, torch.zeros_like(self._ev_const), self._ev_const + self.step_dt)
         ev["falls"] += self.reset_terminated.float()
@@ -158,6 +166,8 @@ class TwbEnv(ManagerBasedRLEnv):
         ev["load_max"] = torch.maximum(ev["load_max"], settled * self._ev_load)
         ev["wspd_max"] = torch.maximum(ev["wspd_max"], settled * wspd)
         ev["tilt_max"] = torch.maximum(ev["tilt_max"], settled * pitch.abs())
+        if shared is not None:
+            self._twb_trace_step(shared, v[:, 0], w[:, 2], torch.rad2deg(pitch), new_episode)
         self._ev_prev_tau = tau.clone()
         self._ev_steps += 1
         if self._ev_steps == self._ev_total:
@@ -204,6 +214,14 @@ class TwbEnv(ManagerBasedRLEnv):
                             f"{near[i]:.3f},{ev['wspd_max'][i]:.3f},{tilt_max[i]:.2f}\n")
         except OSError as e:
             path = f"(not written: {e})"
+        if getattr(self, "_ev_trace", None):
+            try:
+                rows = torch.stack(self._ev_trace).cpu().numpy()
+                trace = os.path.join(os.path.dirname(path), os.path.basename(path).replace("eval_", "trace_", 1))
+                header = f"# tracks: {'|'.join(self._ev_track_names)}\n" + ",".join(self._TRACE_COLUMNS)
+                np.savetxt(trace, rows, delimiter=",", fmt="%.4f", comments="", header=header)
+            except Exception as e:
+                print(f"[TWB eval] trace not written: {e!r}")
         # --- summary
         L = ["", "=" * 100, f"[TWB eval] {int(seen.sum())}/{self.num_envs} robots measured, {self._ev_steps} steps "
              f"({self._ev_steps * self.step_dt:.0f} s), per-robot table: {path}"]
@@ -229,8 +247,50 @@ class TwbEnv(ManagerBasedRLEnv):
         L.append("=" * 100)
         print("\n".join(L), flush=True)
 
+    def _twb_shared(self):
+        """The shared reference (command term "reference" of Twowheelbalance-Twb-Shared), None in every other task."""
+        if not hasattr(self, "_twb_ref"):
+            commands = self.command_manager
+            self._twb_ref = commands.get_term("reference") if "reference" in commands.active_terms else None
+        return self._twb_ref
+
+    _TRACE_COLUMNS = ("t", "track", "robots", "authority_v", "authority_w",
+                      "v_autopilot", "v_rider", "v_ref", "v", "v_p10", "v_p90",
+                      "w_autopilot", "w_rider", "w_ref", "w", "w_p10", "w_p90",
+                      "pitch", "pitch_p10", "pitch_p90")
+
+    def _twb_trace_step(self, shared, v: torch.Tensor, w: torch.Tensor, pitch: torch.Tensor, new_episode: torch.Tensor):
+        """One row per track: means over that track's robots that are still in their first episode (have not fallen)."""
+        if not shared.autopilot_on.any():          # no autopilot in this scenario: the per-robot table is enough
+            return
+        if not hasattr(self, "_ev_trace"):
+            self._ev_trace = []
+            self._ev_first = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+            auto = self.command_manager.get_term(shared.cfg.autopilot_command)
+            self._ev_track = getattr(auto, "track", torch.zeros(self.num_envs, dtype=torch.long, device=self.device))
+            n_tracks = int(self._ev_track.max()) + 1
+            names = tuple(getattr(auto.cfg, "track_names", ()) or ())
+            self._ev_track_names = [names[k] if k < len(names) else f"track {k + 1}" for k in range(n_tracks)]
+        self._ev_first &= ~new_episode
+        q = torch.tensor([0.1, 0.9], device=self.device)
+        for k in range(len(self._ev_track_names)):
+            m = self._ev_first & (self._ev_track == k)
+            if not m.any():
+                continue
+            mean = lambda x: x[m].float().mean()
+            vq, wq = torch.quantile(v[m].float(), q), torch.quantile(w[m].float(), q)
+            pq = torch.quantile(pitch[m].float(), q)
+            self._ev_trace.append(torch.stack([
+                mean(self.episode_length_buf) * self.step_dt, torch.tensor(float(k), device=self.device), m.sum().float(),
+                mean(shared.authority[:, 0]), mean(shared.authority[:, 1]),
+                mean(shared.autopilot[:, 0]), mean(shared.rider[:, 0]), mean(shared.command[:, 0]), mean(v), vq[0], vq[1],
+                mean(shared.autopilot[:, 1]), mean(shared.rider[:, 1]), mean(shared.command[:, 2]), mean(w), wq[0], wq[1],
+                mean(pitch), pq[0], pq[1]]))
+
     def _twb_wish(self, cmd: torch.Tensor) -> torch.Tensor:
         """Forward speed the rider asks for: their intended lean (rider tasks), else the command."""
+        if self._twb_shared() is not None:
+            return self._twb_shared().wish
         if hasattr(self, "rider_lean_target"):
             try:
                 from .mdp.rider_body import rider_intent_speed
@@ -275,7 +335,14 @@ class TwbEnv(ManagerBasedRLEnv):
         cmd = self.command_manager.get_command("base_velocity")[i]
         v = _t(robot.data.root_lin_vel_b)[i]
         w = _t(robot.data.root_ang_vel_b)[i]
-        lines.append(f"cmd    vx {cmd[0].item():+5.2f} m/s   wz {cmd[2].item():+5.2f} rad/s")
+        shared = self._twb_shared()
+        if shared is None:
+            lines.append(f"cmd    vx {cmd[0].item():+5.2f} m/s   wz {cmd[2].item():+5.2f} rad/s")
+        else:                                                               # autopilot + rider -> reference
+            auto, rider, auth, ref = shared.autopilot[i], shared.rider[i], shared.authority[i], shared.command[i]
+            lines.append(f"auto   vx {auto[0].item():+5.2f} m/s   wz {auto[1].item():+5.2f} rad/s")
+            lines.append(f"rider  vx {rider[0].item():+5.2f} x {auth[0].item():.1f}   wz {rider[1].item():+5.2f} x {auth[1].item():.1f}")
+            lines.append(f"ref    vx {ref[0].item():+5.2f} m/s   wz {ref[2].item():+5.2f} rad/s")
         lines.append(f"actual vx {v[0].item():+5.2f} m/s   wz {w[2].item():+5.2f} rad/s")
         g = _t(robot.data.projected_gravity_b)[i]
         pitch = math.degrees(math.atan2(g[0].item(), -g[2].item()))

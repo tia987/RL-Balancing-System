@@ -1,11 +1,11 @@
 """Section 4.3: reached speed and falls against the asked speed, for three trainings (without the student).
 
-Data: eval_sweep_*.csv of the three teachers (RUNS in common.py: teacher, teacher_4ms, teacher_4ms_curriculum).
+Data: eval_sweep_*.csv of the three teachers (RUNS in common.py: teacher_2_5ms, teacher_4ms, teacher).
 Median and share of the robots per 0.5 m/s of asked speed.
 """
 from common import INK, STYLE, WIDTH, available, handle, note, np, plt, save
 
-LABELS = {"teacher": "up to 2.5 m/s", "teacher_4ms": "up to 4 m/s", "teacher_4ms_curriculum": "up to 4 m/s, curriculum"}
+LABELS = {"teacher_2_5ms": "up to 2.5 m/s", "teacher_4ms": "up to 4 m/s", "teacher": "up to 4 m/s, curriculum"}
 
 
 def draw():
@@ -34,7 +34,7 @@ def draw():
     bx.set_xlabel("Asked speed [m/s]")
     bx.set_xlim(0, 5.6)
     ax.legend(handles=[handle(r, LABELS[r]) for r in runs], loc="upper left", title="Trained", alignment="left", handlelength=2.6)
-    save(fig, "results/speed_range.pdf")
+    save(fig, "results/fig_speed_range.pdf")
 
 
 if __name__ == "__main__":

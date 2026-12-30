@@ -1,21 +1,22 @@
 """Section 4.1: which controller falls, with which rider, on rough ground and on slopes.
 
-Data: eval_rough_*.csv and eval_slope_*.csv of every controller (make eval, 256 robots, 1 m/s, 18 s).
+Data: eval_rough_*.csv and eval_slope_*.csv of every controller (excluding teacher; make eval, 256 robots, 1 m/s, 18 s).
 """
 from common import CONTROLLERS, GROUP_LABELS, INK, WIDTH, available, groups, matplotlib, note, np, plt, save
 
-TERRAINS = (("rough", "Rough ground: robots that fell [%]"), ("slope", "Slopes: robots that fell [%]"))
+TERRAINS = (("rough", "Rough ground: robots that fell [\%]"), ("slope", "Slopes: robots that fell [\%]"))
 
 
 def draw():
-    data = {s: available(CONTROLLERS, s) for s, _ in TERRAINS}
-    rows = [c for c in CONTROLLERS if any(c in d for d in data.values())]
+    controllers = [c for c in CONTROLLERS if c != "teacher"]
+    data = {s: available(controllers, s) for s, _ in TERRAINS}
+    rows = [c for c in controllers if any(c in d for d in data.values())]
     if not rows:
         return
     fig, axes = plt.subplots(1, 2, figsize=(WIDTH, 0.72 + 0.30 * len(rows)), sharey=True, layout="constrained")
     cmap = matplotlib.colors.LinearSegmentedColormap.from_list("falls", ["#ffffff", "#f6b8a8", "#d8412f", "#7d1410"])
     cmap.set_bad("#eeeeee")
-    note("Robots that fell [%], by rider mass")
+    note("Robots that fell [\%], by rider mass")
     for ax, (s, title) in zip(axes, TERRAINS):
         z = np.full((len(rows), len(GROUP_LABELS)), np.nan)
         for i, c in enumerate(rows):
@@ -39,7 +40,7 @@ def draw():
         ax.spines[:].set_visible(False)
         ax.set_title(title)
     fig.supxlabel("Rider mass [kg]", fontsize=8)
-    save(fig, "results/robustness.pdf")
+    save(fig, "results/fig_robustness.pdf")
 
 
 if __name__ == "__main__":

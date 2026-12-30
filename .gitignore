@@ -227,3 +227,5 @@ reference/
 *.csv
 *.txt
 *.pdf
+
+.DS_Store

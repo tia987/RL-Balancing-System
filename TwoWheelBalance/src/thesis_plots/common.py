@@ -30,11 +30,11 @@ LOGS = os.path.expanduser(os.environ.get("THESIS_LOGS", os.path.join(REPO, "logs
 
 RUNS = {                        # name in the report -> run folder in LOGS
     "student": "week_14/6_curriculum_distill_gru_vmax=4.0",
-    "teacher": "week_13/5_shared_v2+fall_penalty",
-    "teacher_4ms": "week_14/2_vmax=4.0",
-    "teacher_4ms_curriculum": "week_14/5_curriculum_vmax=4.0",
-    "PID": "week_12/6_PID",       # from euler_eval.sh; NOT week 12: there the rider leaned almost twice as far
-    "LQR": "week_12/7_LQR",
+    "teacher": "week_14/5_curriculum_vmax=4.0",          # the one this student was distilled from: keep them a pair
+    "teacher_2_5ms": "week_13/5_shared_v2+fall_penalty", # only for speed_range.py
+    "teacher_4ms": "week_14/2_vmax=4.0",                 # only for speed_range.py
+    "PID": "week_15/PID",
+    "LQR": "week_15/LQR",
 }
 
 # ------------------------------------------------------------------------------------------------ look
@@ -46,7 +46,7 @@ STYLE = {                       # colour (checked for colour blindness), marker,
     "LQR": ("#00a085", "^", (0, (3, 1, 1, 1))),
     "PID": ("#e8641b", "D", (0, (1.2, 1))),
     "teacher_4ms": ("#e0567a", "v", (0, (1.2, 1))),
-    "teacher_4ms_curriculum": ("#8a7a00", "P", (0, (3, 1, 1, 1))),
+    "teacher_2_5ms": ("#8a7a00", "P", (0, (3, 1, 1, 1))),
 }
 CONTROLLERS = ("student", "teacher", "LQR", "PID")
 MASS = (40, 60, 80, 100, 120)   # rider-mass groups [kg]

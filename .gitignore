@@ -229,3 +229,4 @@ reference/
 *.pdf
 
 .DS_Store
+TwoWheelBalance/src/thesis_plots/figures/numbers/

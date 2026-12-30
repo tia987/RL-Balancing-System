@@ -3,7 +3,10 @@
 Data: trace_shared_auto_*.csv of student, PID and LQR (mean of the 64 robots per track that have not fallen). The pitch row
 appears as soon as the traces have the pitch column (make eval since 29 Dec 2026).
 """
-from common import INK, LEAN, STYLE, TRACKS, WIDTH, available, followed, handle, note, np, plt, save, shade_lean, trace
+from common import INK, LEAN, MUTED, STYLE, TRACKS, WIDTH, available, followed, handle, note, np, plt, save, shade_lean, trace
+
+AUTOPILOT = dict(color=INK, lw=1.1)
+WISH = dict(color=MUTED, lw=1.1, ls=(0, (1.2, 1.2)))
 
 
 def draw():
@@ -19,7 +22,8 @@ def draw():
         ref = next(iter(runs.values()))[track]
         for ax in axes[:, j]:
             shade_lean(ax, ref)
-        axes[0, j].plot(ref["t"], ref["v_autopilot"], color=INK, lw=1.1, zorder=2)
+        axes[0, j].plot(ref["t"], ref["v_autopilot"], **AUTOPILOT, zorder=2)
+        axes[0, j].plot(ref["t"], ref["v_autopilot"] + ref["v_rider"], **WISH, zorder=2)
         for r, d in runs.items():
             t = d[track]
             axes[0, j].plot(t["t"], t["v"], color=STYLE[r][0], ls=STYLE[r][2], zorder=3)
@@ -35,9 +39,12 @@ def draw():
     axes[0, 0].set_ylabel("Speed [m/s]")
     if n == 2:
         axes[1, 0].set_ylabel("Chair pitch [deg]")
-    h = [plt.Line2D([], [], color=INK, lw=1.1, label="autopilot (target)")] + [handle(r, marker=False) for r in runs]
-    h += [plt.Rectangle((0, 0), 1, 1, color=LEAN, alpha=0.7, lw=0, label="rider leans")]
-    fig.legend(handles=h, loc="outside upper left", ncol=len(h), handlelength=2.2, columnspacing=1.4)
+    h = [
+        plt.Line2D([], [], label="autopilot (target)", **AUTOPILOT),
+        plt.Line2D([], [], label="autopilot + lean", **WISH),
+    ] + [handle(r, marker=False) for r in runs]
+    # h += [plt.Rectangle((0, 0), 1, 1, color=LEAN, alpha=0.7, lw=0, label="rider leans")]
+    fig.legend(handles=h, loc="outside upper left", ncol=3, handlelength=2.0, columnspacing=1.2)
     save(fig, "results/fig_autopilot_track.pdf")
 
 

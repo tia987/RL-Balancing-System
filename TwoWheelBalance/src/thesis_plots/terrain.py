@@ -1,6 +1,6 @@
 """Section 3.1: the three kinds of ground, cropped from single frames of the student's videos.
 
-Data: videos/play of the student's run (make video_terrain, 60 kg rider). CLIPS says which clip, which second and which
+Data: videos/play of the run VIDEOS (make video_terrain, 60 kg rider). CLIPS says which clip, which second and which
 500 x 500 pixels. Reading a video needs one of: opencv, imageio-ffmpeg (comes with moviepy) or the ffmpeg program.
 """
 from __future__ import annotations
@@ -8,7 +8,9 @@ from __future__ import annotations
 import shutil
 import subprocess
 
-from common import LOGS, MISSING, RUNS, WIDTH, np, os, plt, save, used
+from common import LOGS, MISSING, WIDTH, np, os, plt, save, used
+
+VIDEOS = "week_14/1_distill_mlp"         # run whose videos show the ground; the seconds below belong to these clips
 
 CLIPS = {                       # title: (clip, second, left and top edge of the crop)
     "Flat": ("clip_model_3999_0000.mp4", 9, 395, 90),
@@ -42,8 +44,8 @@ def frame(path: str, second: float) -> np.ndarray | None:
 
 
 def draw():
-    folder = os.path.join(LOGS, RUNS["student"], "videos", "play")
-    lost = [f"{RUNS['student']}/videos/play/{clip}" for clip, *_ in CLIPS.values() if not os.path.isfile(os.path.join(folder, clip))]
+    folder = os.path.join(LOGS, VIDEOS, "videos", "play")
+    lost = [f"{VIDEOS}/videos/play/{clip}" for clip, *_ in CLIPS.values() if not os.path.isfile(os.path.join(folder, clip))]
     if lost:
         MISSING.update(lost)
         return

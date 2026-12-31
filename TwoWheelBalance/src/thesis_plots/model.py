@@ -31,22 +31,22 @@ def draw():
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(WIDTH, 2.1), layout="constrained")
     ax.plot(mass, double, color=INK)
     ax.set_ylim(0, 160)
-    ax.set_title("Time in which a tilt doubles [ms]")
+    ax.set_title("Fall time [ms]")
     note("Unstable pole of the planar model: " + ", ".join(f"{m:.0f} kg {p:.2f} 1/s (a tilt doubles in {d:.0f} ms)"
                                                            for m, p, d in zip(mass, pole, double) if m % 20 == 0))
     for v, grey in ((2.0, "#1a1a1a"), (1.0, "#6b6b6b"), (0.5, "#a3a3a3")):
         angle = [math.degrees(chair.params(m, lean_for(v))["alpha"]) for m in mass]
         bx.plot(mass, angle, color=grey)
         bx.text(mass[-1] + 2, angle[-1], f"{v:g} m/s", va="center", fontsize=7.5)
-        note(f"Balance angle when the rider leans {math.degrees(lean_for(v)):.1f} deg (asks for {v:g} m/s): "
+        note(f"Balance angle of rider's lean {math.degrees(lean_for(v)):.1f} deg (asks for {v:g} m/s): "
              + ", ".join(f"{m:.0f} kg {x:.2f} deg" for m, x in zip(mass, angle) if m % 20 == 0))
     bx.set_ylim(0, None)
     bx.set_xlim(40, 138)
-    bx.set_title("Balance angle from the rider's lean [deg]")
+    bx.set_title("Balance angle of rider's lean [deg]")
     for a in (ax, bx):
         a.set_xticks(MASS)
         a.set_xlabel("Rider mass [kg]")
-    save(fig, "setup/model.pdf")
+    save(fig, "setup/fig_model.pdf")
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ def draw():
         note(f"- trained {LABELS[r]}: " + ", ".join(f"{a:.2f} -> {b:.2f}, {g:.0f} %" for a, b, g in rows))
     ax.set_ylabel("Reached speed [m/s]")
     ax.set_ylim(0, 5.5)
-    bx.set_ylabel("Fell [%]")
+    bx.set_ylabel("Fell [\%]")
     bx.set_ylim(0, max(10, bx.get_ylim()[1]))
     bx.set_xlabel("Asked speed [m/s]")
     bx.set_xlim(0, 5.6)

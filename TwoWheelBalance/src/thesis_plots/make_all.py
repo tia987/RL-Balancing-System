@@ -10,6 +10,7 @@ from setup import *
 import autopilot_error
 import autopilot_track
 import authority
+import balance
 import chair
 import distillation
 import mass_sensor
@@ -25,8 +26,8 @@ from common import FIGURES, LOGS, MISSING, SOURCES, in_repo, os
 if __name__ == "__main__":
     print("logs:", LOGS)
     for script in (chair, pendulum, model, signals, terrain, distillation,                   # chapters 2 and 3
-                   robustness, results_table, autopilot_track, autopilot_error, authority,   # 4.1 and 4.2
-                   mass_sensor, speed_range):                                                # 4.3
+                   robustness, results_table, autopilot_track, autopilot_error, authority,   # 4.2 and 4.3
+                   balance, mass_sensor, speed_range):                                       # 4.1 and 4.4
         script.draw()
     with open(os.path.join(FIGURES, "sources.csv"), "w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")

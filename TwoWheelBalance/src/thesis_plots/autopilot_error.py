@@ -11,7 +11,7 @@ BIN_LABELS = [f"{a}-{b}" for a, b in zip(EDGES[:-1], EDGES[1:])]
 
 
 def draw():
-    runs = available([c for c in CONTROLLERS if c != "teacher"], "shared_auto")
+    runs = available([c for c in CONTROLLERS if c.lower() not in ("teacher", "pid")], "shared_auto")
     if not runs:
         return
     fig, ax = plt.subplots(figsize=(WIDTH, 2.3), layout="constrained")

@@ -34,7 +34,7 @@ RUNS = {                        # name in the report -> run folder in LOGS
     "teacher_2_5ms": "week_13/5_shared_v2+fall_penalty", # only for speed_range.py
     "teacher_4ms": "week_14/2_vmax=4.0",                 # only for speed_range.py
     "PID": "week_15/PID",
-    "LQR": "week_15/LQR",
+    "LQR": "week_12/7_LQR",
 }
 
 # ------------------------------------------------------------------------------------------------ look

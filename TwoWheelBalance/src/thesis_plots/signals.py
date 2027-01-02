@@ -11,7 +11,7 @@ def draw():
     arrow(ax, [[0.90, 1.25], [2.10, 1.25]], r"$v_\mathrm{auto},\ \omega_\mathrm{auto}$", (1.50, 1.29))
     arrow(ax, [[0.90, 0.65], [2.10, 0.65]], r"lean $\lambda$, handlebar $\omega_\mathrm{h}$", (1.50, 0.69))
     arrow(ax, [[3.00, 0.95], [4.02, 0.95]], "wheel speed\ntargets", (3.51, 0.99))
-    arrow(ax, [[2.55, 1.62], [2.55, 1.43]], r"switch $a_v,\ a_\omega$: does the rider count?", (2.55, 1.66))
+    arrow(ax, [[2.55, 1.62], [2.55, 1.43]], r"switch $a_v,\ a_\omega$", (2.55, 1.66))
     arrow(ax, [[4.45, 0.70], [4.45, 0.26], [2.55, 0.26], [2.55, 0.47]], "IMU, speed, wheel speeds", (3.50, 0.22), va="top")
     save(fig, "setup/signals.pdf")
 

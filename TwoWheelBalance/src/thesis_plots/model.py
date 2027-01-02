@@ -31,7 +31,7 @@ def draw():
     fig, (ax, bx) = plt.subplots(1, 2, figsize=(WIDTH, 2.1), layout="constrained")
     ax.plot(mass, double, color=INK)
     ax.set_ylim(0, 160)
-    ax.set_title("Fall time [ms]")
+    ax.set_title("Time for a tilt to double [ms]")
     note("Unstable pole of the planar model: " + ", ".join(f"{m:.0f} kg {p:.2f} 1/s (a tilt doubles in {d:.0f} ms)"
                                                            for m, p, d in zip(mass, pole, double) if m % 20 == 0))
     for v, grey in ((2.0, "#1a1a1a"), (1.0, "#6b6b6b"), (0.5, "#a3a3a3")):
@@ -42,7 +42,7 @@ def draw():
              + ", ".join(f"{m:.0f} kg {x:.2f} deg" for m, x in zip(mass, angle) if m % 20 == 0))
     bx.set_ylim(0, None)
     bx.set_xlim(40, 138)
-    bx.set_title("Balance angle of rider's lean [deg]")
+    bx.set_title("Shift of the balance point [deg]")
     for a in (ax, bx):
         a.set_xticks(MASS)
         a.set_xlabel("Rider mass [kg]")
